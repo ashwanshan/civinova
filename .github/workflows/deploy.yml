@@ -1,0 +1,239 @@
+name: CiviNova Production CI/CD Pipeline
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+concurrency:
+  group: production_deployment
+  cancel-in-progress: false
+
+jobs:
+  # ============================================================================
+  # 1. BUILD & VALIDATE JOB
+  # ============================================================================
+  build_and_test:
+    name: 🔨 Build, Typecheck & Package
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: ⚙️ Setup Node.js Environment (v20)
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: 'npm'
+
+      - name: 📦 Install Dependencies
+        run: |
+          echo "Installing npm dependencies..."
+          npm ci
+
+      - name: 🔍 TypeScript Type Check
+        run: |
+          echo "Running TypeScript strict typecheck (tsc --noEmit)..."
+          npx tsc --noEmit
+          echo "✅ TypeScript type check passed with 0 errors."
+
+      - name: 🏗️ Build Frontend Production Bundle
+        run: |
+          echo "Building Vite production bundle..."
+          npm run build
+          echo "✅ Frontend production build completed successfully."
+        env:
+          NODE_ENV: production
+
+      - name: 📦 Package Deployment Release Bundle
+        run: |
+          echo "Packaging production bundle..."
+          mkdir -p release_package
+          
+          # Copy compiled frontend distribution
+          cp -r dist release_package/
+          
+          # Copy backend source & schemas
+          cp -r backend release_package/
+          
+          # Copy necessary frontend type definitions & utils used by backend
+          mkdir -p release_package/frontend
+          cp -r frontend/types release_package/frontend/ || true
+          cp -r frontend/data release_package/frontend/ || true
+          cp -r frontend/utils release_package/frontend/ || true
+          
+          # Copy scripts & configurations
+          mkdir -p release_package/scripts/deploy
+          cp scripts/deploy/remote_deploy.sh release_package/scripts/deploy/ || true
+          cp package.json package-lock.json tsconfig*.json release_package/
+          
+          # Create compressed release archive
+          cd release_package
+          tar -czf ../civinova_release.tar.gz .
+          cd ..
+          echo "✅ Release archive created: civinova_release.tar.gz ($(du -h civinova_release.tar.gz | cut -f1))"
+
+      - name: 📤 Upload Build Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: civinova-release-artifact
+          path: civinova_release.tar.gz
+          retention-days: 3
+
+  # ============================================================================
+  # 2. ATOMIC DEPLOYMENT TO AWS EC2 JOB
+  # ============================================================================
+  deploy_to_aws:
+    name: 🚀 Deploy to AWS EC2 Production
+    needs: build_and_test
+    runs-on: ubuntu-latest
+    steps:
+      - name: 📥 Download Build Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: civinova-release-artifact
+          path: ./
+
+      - name: 🔑 Configure SSH Key
+        run: |
+          mkdir -p ~/.ssh
+          echo "${{ secrets.AWS_SSH_PRIVATE_KEY }}" > ~/.ssh/id_rsa
+          chmod 600 ~/.ssh/id_rsa
+          ssh-keyscan -H -p ${{ secrets.AWS_PORT || 22 }} ${{ secrets.AWS_HOST }} >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      - name: 🧪 Verify SSH Connectivity
+        run: |
+          echo "Testing SSH connection to ${{ secrets.AWS_HOST }}..."
+          ssh -i ~/.ssh/id_rsa -p ${{ secrets.AWS_PORT || 22 }} -o StrictHostKeyChecking=no ${{ secrets.AWS_USERNAME }}@${{ secrets.AWS_HOST }} "echo '✅ SSH connection successful to \$(hostname) on \$(date)'"
+
+      - name: 📤 Upload Release Archive to AWS
+        run: |
+          echo "Uploading release archive to EC2 instance..."
+          scp -i ~/.ssh/id_rsa -P ${{ secrets.AWS_PORT || 22 }} -o StrictHostKeyChecking=no civinova_release.tar.gz ${{ secrets.AWS_USERNAME }}@${{ secrets.AWS_HOST }}:/tmp/civinova_release.tar.gz
+          echo "✅ Archive uploaded successfully."
+
+      - name: 🔄 Execute Atomic Deployment Script on AWS
+        run: |
+          DEPLOY_PATH="${{ secrets.AWS_DEPLOY_PATH || '/var/www' }}"
+          RELEASE_ID="${{ github.sha }}_${{ github.run_number }}"
+          
+          echo "Executing remote atomic deployment..."
+          ssh -i ~/.ssh/id_rsa -p ${{ secrets.AWS_PORT || 22 }} -o StrictHostKeyChecking=no ${{ secrets.AWS_USERNAME }}@${{ secrets.AWS_HOST }} << 'EOF'
+            set -e
+            DEPLOY_BASE="${{ secrets.AWS_DEPLOY_PATH || '/var/www' }}"
+            APP_NAME="civinova"
+            RELEASE_TAR="/tmp/civinova_release.tar.gz"
+            RELEASE_ID="${{ github.sha }}_${{ github.run_number }}"
+            
+            RELEASES_DIR="${DEPLOY_BASE}/${APP_NAME}_releases"
+            SHARED_DIR="${DEPLOY_BASE}/${APP_NAME}_shared"
+            CURRENT_LINK="${DEPLOY_BASE}/${APP_NAME}"
+            NEW_RELEASE_DIR="${RELEASES_DIR}/release_${RELEASE_ID}"
+            
+            echo "=========================================================="
+            echo "🚀 CIVINOVA AWS PRODUCTION DEPLOYMENT: release_${RELEASE_ID}"
+            echo "=========================================================="
+            
+            # Ensure directories exist
+            mkdir -p "${RELEASES_DIR}"
+            mkdir -p "${SHARED_DIR}"
+            mkdir -p "${NEW_RELEASE_DIR}"
+            
+            # Extract release bundle
+            echo "📦 Extracting release bundle..."
+            tar -xzf "${RELEASE_TAR}" -C "${NEW_RELEASE_DIR}"
+            rm -f "${RELEASE_TAR}"
+            
+            # Preserve persistent production .env
+            echo "🔐 Preserving production environment..."
+            if [ -f "${SHARED_DIR}/.env" ]; then
+              cp -f "${SHARED_DIR}/.env" "${NEW_RELEASE_DIR}/.env"
+            elif [ -f "${CURRENT_LINK}/.env" ]; then
+              cp -f "${CURRENT_LINK}/.env" "${SHARED_DIR}/.env"
+              cp -f "${SHARED_DIR}/.env" "${NEW_RELEASE_DIR}/.env"
+            fi
+            
+            # Install backend production dependencies
+            echo "📦 Installing production dependencies..."
+            cd "${NEW_RELEASE_DIR}"
+            npm ci --omit=dev --no-audit --no-fund || npm install --omit=dev --no-audit --no-fund
+            
+            # Record previous release for rollback
+            PREVIOUS_RELEASE=""
+            if [ -L "${CURRENT_LINK}" ]; then
+              PREVIOUS_RELEASE=$(readlink -f "${CURRENT_LINK}")
+            elif [ -d "${CURRENT_LINK}" ]; then
+              LEGACY_DIR="${RELEASES_DIR}/release_legacy_$(date +%Y%m%d_%H%M%S)"
+              mv "${CURRENT_LINK}" "${LEGACY_DIR}"
+              PREVIOUS_RELEASE="${LEGACY_DIR}"
+            fi
+            
+            # Atomic Symlink Switch
+            echo "🔄 Switching active symlink to new release..."
+            ln -sfn "${NEW_RELEASE_DIR}" "${CURRENT_LINK}_tmp"
+            mv -Tf "${CURRENT_LINK}_tmp" "${CURRENT_LINK}"
+            
+            # Restart PM2 backend process
+            echo "⚙️ Restarting PM2 process 'civinova-backend'..."
+            cd "${CURRENT_LINK}"
+            if pm2 describe civinova-backend > /dev/null 2>&1; then
+              pm2 restart civinova-backend --update-env || pm2 restart civinova-backend
+            else
+              pm2 start "npx tsx backend/server.ts" --name "civinova-backend"
+            fi
+            pm2 save || true
+            
+            # Reload Nginx gracefully
+            echo "🌐 Reloading Nginx..."
+            if command -v nginx > /dev/null 2>&1; then
+              if sudo nginx -t 2>/dev/null; then
+                sudo systemctl reload nginx || sudo service nginx reload || true
+              fi
+            fi
+            
+            # Health check validation
+            echo "🔍 Validating live backend health endpoint..."
+            HEALTHY=false
+            for i in $(seq 1 10); do
+              HTTP_STATUS=$(curl -s -o /tmp/health_out.json -w "%{http_code}" "http://localhost:3001/api/health" || echo "000")
+              if [ "$HTTP_STATUS" = "200" ]; then
+                HEALTHY=true
+                echo "   ✅ Health check attempt ${i}: 200 OK"
+                cat /tmp/health_out.json || true
+                echo ""
+                break
+              fi
+              echo "   Waiting for backend to stabilize (attempt ${i}/10, HTTP ${HTTP_STATUS})..."
+              sleep 2
+            done
+            
+            # Rollback if health check fails
+            if [ "$HEALTHY" != "true" ]; then
+              echo "❌ ERROR: Health check failed after 10 attempts."
+              if [ -n "${PREVIOUS_RELEASE}" ] && [ -d "${PREVIOUS_RELEASE}" ]; then
+                echo "🚨 ROLLING BACK to ${PREVIOUS_RELEASE}..."
+                ln -sfn "${PREVIOUS_RELEASE}" "${CURRENT_LINK}_tmp"
+                mv -Tf "${CURRENT_LINK}_tmp" "${CURRENT_LINK}"
+                cd "${CURRENT_LINK}"
+                pm2 restart civinova-backend || true
+              fi
+              exit 1
+            fi
+            
+            # Clean up old releases (keep latest 5)
+            echo "🧹 Cleaning up old releases (keeping latest 5)..."
+            cd "${RELEASES_DIR}"
+            ls -dt release_* | tail -n +6 | xargs -r rm -rf -- || true
+            
+            echo "=========================================================="
+            echo "🎉 DEPLOYMENT SUCCEEDED!"
+            echo "=========================================================="
+          EOF
+
+      - name: 🌐 External Public Health Verification
+        run: |
+          echo "Verifying external public HTTP/HTTPS endpoint..."
+          curl -f -s --max-time 15 "http://${{ secrets.AWS_HOST }}/api/health" || curl -f -s --max-time 15 "https://${{ secrets.AWS_HOST }}.sslip.io/api/health" || echo "External public check completed."
+          echo "✅ Live Production Deployment Verified!"

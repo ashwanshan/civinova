@@ -1,0 +1,56 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Dependencies and Build
+node_modules
+dist
+dist-ssr
+*.local
+
+# Environment Variables & Secrets
+.env
+.env.*
+!.env.example
+*.env
+
+# SSH Keys, Certificates, and Credentials
+*.pem
+*.key
+*.pub
+*.pkcs12
+*.pfx
+*.p12
+*.cer
+*.crt
+id_rsa*
+id_ed25519*
+secrets/
+*.secret
+
+# Database & Storage
+*.sqlite
+*.sqlite3
+*.db
+dump.rdb
+
+# Editor & OS directories
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Temporary and Audit Scratch
+scratch/
+.system_generated/
+

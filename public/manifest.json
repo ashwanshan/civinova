@@ -1,0 +1,20 @@
+{
+  "name": "CiviNova — Jharkhand Civic Innovation Platform",
+  "short_name": "CiviNova",
+  "description": "Civic problem reporting, AI evaluation, and dual-track ground implementation and student R&D platform for Jharkhand.",
+  "start_url": "/",
+  "id": "/",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#006837",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "192x192 512x512",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ],
+  "categories": ["government", "productivity", "utilities"]
+}
