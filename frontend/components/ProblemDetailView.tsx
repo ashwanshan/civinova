@@ -40,11 +40,13 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { formatPopulation, formatSupporters, formatNumber } from '../utils/safeFormat';
+import { IdeaAssessmentCard } from './IdeaAssessmentCard';
 
 export const ProblemDetailView: React.FC = () => {
   const {
     problems,
     selectedProblemId,
+    setSelectedProblemId,
     setActiveView,
     supportProblem,
     triggerSupportChallenge,
@@ -96,15 +98,38 @@ export const ProblemDetailView: React.FC = () => {
   const [pledgeAmount, setPledgeAmount] = useState<string>('₹1,50,000');
 
   const [showAcceptModal, setShowAcceptModal] = useState<boolean>(false);
+  const [acceptingUniversityName, setAcceptingUniversityName] = useState<string>('');
   const [assignedMentor, setAssignedMentor] = useState<string>('Dr. Rajeshwar Prasad (Prof, Dept of Tech)');
 
   // Dual-Track Resolution State
   const [showAuthorityModal, setShowAuthorityModal] = useState<boolean>(false);
   const [targetAuthorityStatus, setTargetAuthorityStatus] = useState<AuthorityStatus>('Work In Progress');
+  const [targetDepartment, setTargetDepartment] = useState<string>('');
+  const [targetAuthority, setTargetAuthority] = useState<string>('');
   const [authorityEvidenceInput, setAuthorityEvidenceInput] = useState<string>('');
   const [isUploadingEvidence, setIsUploadingEvidence] = useState<boolean>(false);
   const [authorityNotesInput, setAuthorityNotesInput] = useState<string>('');
   const [isSavingAuthority, setIsSavingAuthority] = useState<boolean>(false);
+
+  // Geo-Tagged Camera Evidence State
+  const [geoMediaList, setGeoMediaList] = useState<any[]>([]);
+  const [loadingGeoMedia, setLoadingGeoMedia] = useState<boolean>(false);
+
+  // Feature 1 & 3: AI/GIS Nearby Related Complaints State
+  const [nearbyData, setNearbyData] = useState<{
+    complaintId: string;
+    radiusMeters: number;
+    totalNearby: number;
+    matches: Array<{
+      complaint: any;
+      distanceMeters: number;
+      similarityScore: number;
+      isSameProblem: boolean;
+      reasons: string[];
+    }>;
+  } | null>(null);
+  const [loadingNearby, setLoadingNearby] = useState<boolean>(false);
+  const [selectedAssessmentId, setSelectedAssessmentId] = useState<string | null>(null);
 
   // Government Hierarchy & Escalation State
   const [showEscalateModal, setShowEscalateModal] = useState<boolean>(false);
@@ -162,6 +187,20 @@ export const ProblemDetailView: React.FC = () => {
         })
         .catch((err) => console.error('Failed to load research proposals:', err))
         .finally(() => setLoadingProposals(false));
+
+      setLoadingNearby(true);
+      ApiClient.getNearbyRelatedComplaints(problem.id)
+        .then((res) => setNearbyData(res))
+        .catch((err) => console.warn('Could not load nearby complaints:', err))
+        .finally(() => setLoadingNearby(false));
+
+      setLoadingGeoMedia(true);
+      ApiClient.getComplaintGeoMedia(problem.id)
+        .then((res) => {
+          if (Array.isArray(res)) setGeoMediaList(res);
+        })
+        .catch((err) => console.warn('Could not load geo media:', err))
+        .finally(() => setLoadingGeoMedia(false));
     }
   }, [problem?.id]);
 
@@ -344,7 +383,8 @@ export const ProblemDetailView: React.FC = () => {
 
   const handleUniversityAccept = (e: React.FormEvent) => {
     e.preventDefault();
-    acceptProblemByUniversity(problem.id, 'BIT Mesra Innovation Cell', assignedMentor);
+    const uniName = (acceptingUniversityName || currentUser?.organization || currentUser?.name || 'Academic Innovation Cell').trim();
+    acceptProblemByUniversity(problem.id, uniName, assignedMentor);
     setShowAcceptModal(false);
     confetti({
       particleCount: 60,
@@ -360,7 +400,9 @@ export const ProblemDetailView: React.FC = () => {
       targetAuthorityStatus,
       undefined,
       authorityEvidenceInput.trim() ? [authorityEvidenceInput.trim()] : undefined,
-      authorityNotesInput.trim() ? authorityNotesInput.trim() : undefined
+      authorityNotesInput.trim() ? authorityNotesInput.trim() : undefined,
+      targetDepartment.trim() ? targetDepartment.trim() : undefined,
+      targetAuthority.trim() ? targetAuthority.trim() : undefined
     );
     setIsSavingAuthority(false);
     setShowAuthorityModal(false);
@@ -509,6 +551,87 @@ export const ProblemDetailView: React.FC = () => {
                   </p>
                 </div>
               )}
+
+              {/* Geo-Tagged Evidence & Ground Telemetry Card */}
+              {((problem.photos && problem.photos.length > 0) || geoMediaList.length > 0 || problem.coordinates) && (
+                <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-3">
+                  <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                    <span className="font-bold text-xs text-slate-900 flex items-center gap-1.5">
+                      <Camera className="w-4 h-4 text-emerald-600" />
+                      Geo-Tagged Evidence & Location Dossier
+                    </span>
+                    <span className="text-[10px] px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 font-mono font-bold border border-emerald-200">
+                      WGS-84 VERIFIED
+                    </span>
+                  </div>
+
+                  {/* Evidence Media Grid */}
+                  {((problem.photos && problem.photos.length > 0) || geoMediaList.length > 0) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {(geoMediaList.length > 0
+                        ? geoMediaList
+                        : (problem.photos || (problem as any).evidencePhotos || []).map((img: string, i: number) => ({
+                            id: `photo-${i}`,
+                            imageUrl: img,
+                            latitude: problem.coordinates?.lat || 23.3441,
+                            longitude: problem.coordinates?.lng || 85.3096,
+                            accuracy: 10,
+                            address: `${problem.village ? problem.village + ', ' : ''}${problem.district}, Jharkhand`,
+                            capturedAt: problem.reportedAt || '2026-09-14',
+                            cameraSource: 'CiviNova Geo Camera',
+                          }))
+                      ).map((media: any, idx: number) => (
+                        <div key={idx} className="rounded-xl overflow-hidden border border-slate-200 bg-slate-50 flex flex-col">
+                          <div className="relative aspect-video bg-black overflow-hidden flex items-center justify-center">
+                            <img
+                              src={media.imageUrl}
+                              alt="Geo-tagged complaint evidence"
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
+                          <div className="p-3 text-xs space-y-1.5">
+                            <div className="flex items-center justify-between text-[11px] text-slate-500">
+                              <span className="font-mono font-bold text-slate-900 flex items-center gap-1">
+                                <MapPin className="w-3 h-3 text-emerald-600" />
+                                {media.latitude?.toFixed(4)}, {media.longitude?.toFixed(4)}
+                              </span>
+                              <span>±{media.accuracy || 10}m</span>
+                            </div>
+                            <p className="text-[11px] text-slate-700 truncate">
+                              {media.address || `${problem.village || ''}, ${problem.district}`}
+                            </p>
+                            <div className="text-[10px] text-slate-400 flex items-center justify-between pt-1 border-t border-slate-100">
+                              <span>{new Date(media.capturedAt).toLocaleDateString('en-IN')}</span>
+                              <a
+                                href={`https://www.openstreetmap.org/?mlat=${media.latitude}&mlon=${media.longitude}&zoom=16`}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-emerald-700 hover:underline font-bold inline-flex items-center gap-0.5"
+                              >
+                                <span>View Map</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            </div>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Location Telemetry Coordinates */}
+                  <div className="p-3 rounded-xl bg-slate-900 text-white text-xs flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center space-x-2">
+                      <MapPin className="w-4 h-4 text-emerald-400" />
+                      <span>
+                        {problem.village ? `${problem.village}, ` : ''}{problem.district}, Jharkhand
+                      </span>
+                    </div>
+                    <div className="font-mono text-emerald-300 text-[11px]">
+                      Lat: {problem.coordinates?.lat || 23.3441}°, Lng: {problem.coordinates?.lng || 85.3096}°
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -576,6 +699,103 @@ export const ProblemDetailView: React.FC = () => {
       </div>
 
       {/* ======================================================================= */}
+      {/* FEATURE 1 & 3: AI/GIS NEARBY RELATED COMPLAINTS & PROBLEM CLUSTERING   */}
+      {/* ======================================================================= */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+          <div>
+            <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-indigo-50 text-indigo-800 border border-indigo-200 text-xs font-bold uppercase mb-1">
+              <Layers className="w-3.5 h-3.5 text-indigo-600" />
+              <span>AI/GIS Nearby Complaint Clustering</span>
+            </div>
+            <h3 className="text-lg font-black text-slate-900">
+              Nearby Related Grievances in Neighborhood ({nearbyData?.radiusMeters || 500}m Radius)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Complaints within geographic proximity analyzed by Haversine distance, problem category, text similarity, and department compatibility.
+            </p>
+          </div>
+
+          <span className="text-xs font-bold px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 self-start sm:self-auto">
+            {loadingNearby ? 'Scanning GIS...' : `${nearbyData?.totalNearby || 0} Nearby Reports`}
+          </span>
+        </div>
+
+        {loadingNearby ? (
+          <div className="py-8 text-center text-xs text-slate-500 flex items-center justify-center space-x-2">
+            <div className="w-4 h-4 border-2 border-indigo-600 border-t-transparent rounded-full animate-spin" />
+            <span>Scanning GIS radius for related neighborhood reports...</span>
+          </div>
+        ) : !nearbyData || nearbyData.matches.length === 0 ? (
+          <div className="p-5 text-center bg-slate-50 rounded-2xl border border-slate-100 text-xs text-slate-500">
+            No other complaints reported within {nearbyData?.radiusMeters || 500} meters in {problem.district}. This complaint stands as an isolated localized incident.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {nearbyData.matches.map((item, idx) => (
+              <div
+                key={idx}
+                className={`p-4 rounded-2xl border transition text-xs space-y-2.5 ${
+                  item.isSameProblem
+                    ? 'bg-emerald-50/40 border-emerald-200 hover:border-emerald-400'
+                    : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center space-x-2">
+                    <span className="font-bold text-slate-900">#{item.complaint.id}</span>
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white border border-slate-200 text-slate-700">
+                      {item.complaint.category}
+                    </span>
+                  </div>
+
+                  <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-bold ${
+                    item.isSameProblem
+                      ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
+                      : 'bg-amber-100 text-amber-800 border border-amber-300'
+                  }`}>
+                    {item.isSameProblem ? 'Related Problem Cluster' : 'Distinct Problem (Separate)'}
+                  </span>
+                </div>
+
+                <div>
+                  <h4 className="font-bold text-slate-900 leading-snug">{item.complaint.title}</h4>
+                  <p className="text-slate-600 text-[11px] line-clamp-2 mt-0.5">{item.complaint.description}</p>
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200/60 text-[11px] text-slate-500">
+                  <div className="flex items-center space-x-3">
+                    <span className="flex items-center space-x-1 font-semibold text-slate-700">
+                      <MapPin className="w-3 h-3 text-rose-500" />
+                      <span>{item.distanceMeters}m away</span>
+                    </span>
+                    <span>Similarity: <strong className="text-slate-800">{item.similarityScore}%</strong></span>
+                  </div>
+
+                  <button
+                    onClick={() => {
+                      setSelectedProblemId(item.complaint.id);
+                      setActiveView('problem-detail');
+                    }}
+                    className="px-2.5 py-1 bg-white hover:bg-slate-100 text-indigo-600 font-bold rounded-lg border border-slate-200 transition flex items-center space-x-1 cursor-pointer"
+                  >
+                    <span>Inspect</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </button>
+                </div>
+
+                {item.reasons && item.reasons.length > 0 && (
+                  <div className="text-[10px] text-slate-500 bg-white/70 p-1.5 rounded-lg border border-slate-200/50">
+                    🔍 AI Reasoning: {item.reasons.join(' • ')}
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ======================================================================= */}
       {/* DUAL-TRACK RESOLUTION WORKFLOW (AUTHORITY TRACK + UNIVERSITY R&D TRACK) */}
       {/* ======================================================================= */}
       <div className="space-y-6">
@@ -598,6 +818,201 @@ export const ProblemDetailView: React.FC = () => {
             </span>
           </div>
         </div>
+
+        {/* 6. CITIZEN RESOLUTION VERIFICATION CARD (Spec Section 6) */}
+        {((problem.status as string) === 'Resolution Submitted' || (problem.authorityStatus as string) === 'Resolution Submitted' || problem.authorityStatus === 'Resolved') && (
+          <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-emerald-50 to-teal-50 border-2 border-emerald-400 text-emerald-950 space-y-3 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <CheckCircle2 className="w-5 h-5 text-emerald-700" />
+                <h4 className="font-black text-sm sm:text-base text-emerald-900">
+                  Citizen Verification: Has This Civic Issue Been Satisfactorily Resolved?
+                </h4>
+              </div>
+              <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-emerald-200 text-emerald-900 border border-emerald-300">
+                Awaiting Citizen Confirmation
+              </span>
+            </div>
+
+            <p className="text-xs text-emerald-900/90 leading-relaxed">
+              The assigned department officer has submitted official resolution proof. Please review the after-repair photo below and confirm whether the problem is fully resolved on the ground.
+            </p>
+
+            {problem.resolutionNotes && (
+              <div className="p-3 rounded-xl bg-white/90 border border-emerald-200 text-xs text-slate-800 space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-bold text-emerald-900">
+                  <span>Officer Resolution Report:</span>
+                  <span className="font-normal text-slate-500">{problem.resolutionTimestamp ? new Date(problem.resolutionTimestamp).toLocaleString() : 'Recent'}</span>
+                </div>
+                <p className="italic text-slate-700">{problem.resolutionNotes}</p>
+                {problem.resolutionSubmittedBy && (
+                  <span className="text-[10px] text-emerald-700 font-semibold block pt-0.5">
+                    Submitted by: {problem.resolutionSubmittedBy}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {problem.reopenCount && problem.reopenCount > 0 ? (
+              <div className="text-[11px] text-amber-900 font-semibold bg-amber-50 p-2.5 rounded-xl border border-amber-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>Previously reopened {problem.reopenCount} time(s). Maximum of 3 reopen requests allowed before mandatory administrative supervisor escalation.</span>
+              </div>
+            ) : null}
+
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await ApiClient.verifyComplaintResolution(problem.id, 'CONFIRM', 'Confirmed resolved by citizen.');
+                    if (res && res.challenge) {
+                      Object.assign(problem, res.challenge);
+                      confetti({ particleCount: 70, spread: 70 });
+                      alert('Resolution confirmed! Thank you for validating your community challenge.');
+                    }
+                  } catch (e: any) {
+                    alert(e.message || 'Failed to verify resolution');
+                  }
+                }}
+                className="px-5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white font-black text-xs shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>[ Confirm Resolution ]</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const feedback = prompt('Please describe why the issue is not resolved on the ground:');
+                  if (!feedback || !feedback.trim()) return;
+                  try {
+                    const res = await ApiClient.verifyComplaintResolution(problem.id, 'REOPEN', feedback.trim());
+                    if (res && res.challenge) {
+                      Object.assign(problem, res.challenge);
+                      alert(res.message || 'Complaint reopened and routed back for further ground action.');
+                    }
+                  } catch (e: any) {
+                    alert(e.message || 'Failed to reopen complaint');
+                  }
+                }}
+                className="px-5 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1.5 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+                <span>[ Not Resolved / Reopen ]</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 8. MULTI-ISSUE HIERARCHICAL STATUS TREE (Spec Section 8) */}
+        {(problem.multiIssue || (problem.tasks && problem.tasks.length > 0) || (problem.secondaryTasks && problem.secondaryTasks.length > 0)) && (
+          <div className="p-4 sm:p-5 rounded-3xl bg-purple-50/70 border-2 border-purple-200 text-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2">
+                <Layers className="w-4 h-4 text-purple-700" />
+                <span className="font-black text-sm text-purple-900">
+                  Multi-Issue Coordination Tree & Department Tasks
+                </span>
+              </div>
+              <span className="text-[10px] font-bold bg-purple-200 text-purple-900 px-2.5 py-0.5 rounded-full">
+                Multi-Department Dispatch
+              </span>
+            </div>
+
+            <div className="font-mono text-[11px] text-slate-800 bg-white p-3.5 rounded-2xl border border-purple-200 space-y-2">
+              <div className="font-black text-purple-950 flex items-center justify-between border-b border-purple-100 pb-1.5">
+                <span>Overall Complaint: #{problem.id}</span>
+                <span className="text-[10px] px-2 py-0.5 rounded bg-purple-100 text-purple-800 font-sans font-bold">
+                  Overall Status: {problem.status}
+                </span>
+              </div>
+              <div className="pl-3 border-l-2 border-purple-300 ml-1 space-y-2.5 pt-1">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-slate-900">├── 🏛️ Primary: {problem.assignedDepartment || problem.category}</span>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded font-sans ${
+                      problem.authorityStatus === 'Resolved' || problem.authorityStatus === 'Verified'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}>
+                      {problem.authorityStatus || problem.status}
+                    </span>
+                  </div>
+                  <div className="text-slate-500 pl-4 text-[10px]">Work: {problem.title}</div>
+                </div>
+
+                {((problem.tasks && problem.tasks.length > 0 ? problem.tasks : problem.secondaryTasks) || []).map((st: any, idx: number, arr: any[]) => {
+                  const isLast = idx === arr.length - 1;
+                  return (
+                    <div key={idx}>
+                      <div className="flex items-center justify-between">
+                        <span className="font-bold text-slate-900">
+                          {isLast ? '└──' : '├──'} ⚡ Sub-Task: {st.departmentName || st.departmentId} ({st.subcategory || st.title})
+                        </span>
+                        <span className={`text-[10px] font-bold px-2 py-0.5 rounded font-sans ${
+                          st.status === 'Resolved' || st.status === 'RESOLVED' || st.status === 'COMPLETED'
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-blue-100 text-blue-800'
+                        }`}>
+                          {st.status || 'ASSIGNED'}
+                        </span>
+                      </div>
+                      <div className="text-slate-500 pl-4 text-[10px]">
+                        {st.assignedEmployeeName ? `Assigned Officer: ${st.assignedEmployeeName}` : 'Department Queue Dispatch'}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* 9 & 10. COLLABORATION CANDIDATE & RECURRING PROBLEM BADGE (Spec Section 9 & 10) */}
+        {(problem.collaborationCandidate || problem.isRecurring) && (
+          <div className="p-4 sm:p-5 rounded-3xl bg-gradient-to-r from-blue-50 to-indigo-50 border-2 border-indigo-200 text-xs space-y-3 shadow-2xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center space-x-2">
+                <Sparkles className="w-4 h-4 text-indigo-600" />
+                <span className="font-black text-sm text-indigo-950">
+                  🔬 Multi-Stakeholder Collaboration Candidate (High Complexity / Recurring Issue)
+                </span>
+              </div>
+              <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-indigo-100 text-indigo-800 border border-indigo-300">
+                Recommended Bridge
+              </span>
+            </div>
+
+            <p className="text-indigo-900/90 leading-relaxed">
+              {problem.collaborationReason ||
+                `Identified as a recurring civic bottleneck (${problem.recurringCount || 'multiple'} reports in ${problem.district || 'this locality'}). Recommended for simultaneous physical repair and scalable innovation research.`}
+            </p>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
+              <div className="p-2.5 rounded-xl bg-white border border-indigo-100 text-center shadow-2xs">
+                <span className="block text-lg">🏛️</span>
+                <span className="font-bold text-[11px] text-slate-900 block mt-0.5">Government</span>
+                <span className="text-[10px] text-slate-500 line-clamp-1">{problem.assignedDepartment || 'Statutory Department'}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-indigo-100 text-center shadow-2xs">
+                <span className="block text-lg">🎓</span>
+                <span className="font-bold text-[11px] text-slate-900 block mt-0.5">University R&D</span>
+                <span className="text-[10px] text-slate-500 line-clamp-1">{problem.assignedUniversity || 'Civil / Environmental Labs'}</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-indigo-100 text-center shadow-2xs">
+                <span className="block text-lg">🧪</span>
+                <span className="font-bold text-[11px] text-slate-900 block mt-0.5">Scientist / Expert</span>
+                <span className="text-[10px] text-slate-500 line-clamp-1">Technical Deep Analysis</span>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-indigo-100 text-center shadow-2xs">
+                <span className="block text-lg">🏭</span>
+                <span className="font-bold text-[11px] text-slate-900 block mt-0.5">Industry Partner</span>
+                <span className="text-[10px] text-slate-500 line-clamp-1">Deployment & CSR</span>
+              </div>
+            </div>
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           {/* SECTION 1: 🏛️ GROUND IMPLEMENTATION */}
@@ -876,7 +1291,23 @@ export const ProblemDetailView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
+                      setTargetAuthorityStatus(problem.authorityStatus || 'Assigned');
+                      setTargetDepartment(problem.assignedDepartment || problem.authorityDepartment || 'Roads & Transport / PWD (Road Construction Department & RMC)');
+                      setTargetAuthority(problem.currentAuthority || problem.assignedAuthority || '');
+                      setAuthorityNotesInput('Department assignment reviewed and confirmed by authorized officer.');
+                      setShowAuthorityModal(true);
+                    }}
+                    className="px-3 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1 cursor-pointer"
+                  >
+                    <Building className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Assign / Confirm Dept</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
                       setTargetAuthorityStatus(problem.authorityStatus || 'Work In Progress');
+                      setTargetDepartment(problem.assignedDepartment || problem.authorityDepartment || '');
+                      setTargetAuthority(problem.currentAuthority || problem.assignedAuthority || '');
                       setShowAuthorityModal(true);
                     }}
                     className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-xs shadow-sm transition flex items-center space-x-1 cursor-pointer"
@@ -1097,8 +1528,29 @@ export const ProblemDetailView: React.FC = () => {
                                   <span>{t.offerIndustryPartnership || 'Offer Industry Partnership'}</span>
                                 </button>
                               )}
+
+                              <button
+                                type="button"
+                                onClick={() => setSelectedAssessmentId(selectedAssessmentId === inv.id ? null : inv.id)}
+                                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-[10px] transition cursor-pointer flex items-center gap-1"
+                              >
+                                <Sparkles className="w-3 h-3 text-indigo-600" />
+                                <span>{selectedAssessmentId === inv.id ? 'Hide AI Assessment' : 'AI 12-Criteria Assessment'}</span>
+                              </button>
                             </div>
                           </div>
+
+                          {selectedAssessmentId === inv.id && (
+                            <div className="pt-3 border-t border-slate-100">
+                              <IdeaAssessmentCard
+                                innovationId={inv.id}
+                                onOpenProblem={(pid) => {
+                                  setSelectedProblemId(pid);
+                                  setActiveView('problem-detail');
+                                }}
+                              />
+                            </div>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1621,8 +2073,63 @@ export const ProblemDetailView: React.FC = () => {
             </div>
 
             <p className="text-xs text-slate-500 mb-4">
-              AI evaluates faculty publications, lab infrastructure, and student clubs across Jharkhand to identify who can build this solution:
+              AI evaluates faculty publications, lab infrastructure, and student clubs across Jharkhand to identify collaborative problem-solving opportunities:
             </p>
+
+            {/* Explicit University Status Card */}
+            {problem.assignedUniversity ? (
+              <div className="p-4 rounded-xl border border-emerald-300 bg-emerald-50/70 mb-4 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-emerald-900 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                    Associated Institution: {problem.assignedUniversity}
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-200 text-emerald-900">
+                    Voluntarily Joined
+                  </span>
+                </div>
+                <p className="text-[11px] text-emerald-800">
+                  This academic institution voluntarily joined this civic challenge to mentor student teams and develop prototypes.
+                </p>
+              </div>
+            ) : (
+              <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/60 mb-4 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-indigo-950 flex items-center gap-1.5">
+                    <GraduationCap className="w-4 h-4 text-indigo-700" />
+                    Academic Collaboration: Voluntary Opt-In
+                  </span>
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-300">
+                    Not Assigned (Open)
+                  </span>
+                </div>
+                <p className="text-xs text-indigo-900 leading-relaxed">
+                  Universities and colleges are not automatically attached to civic complaints. Institutions independently evaluate civic challenges and voluntarily opt in to solve them.
+                </p>
+                <div className="pt-1">
+                  {currentUser?.role === 'university' ? (
+                    <button
+                      onClick={() => {
+                        setAcceptingUniversityName(currentUser?.organization || currentUser?.name || 'Academic Innovation Cell');
+                        setShowAcceptModal(true);
+                      }}
+                      className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold flex items-center justify-center gap-2 shadow-sm transition cursor-pointer"
+                    >
+                      <GraduationCap className="w-4 h-4" />
+                      <span>🎓 Interested in Solving / Join This Challenge</span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => setIsLoginModalOpen(true)}
+                      className="w-full py-2 px-3 rounded-lg bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer shadow-2xs"
+                    >
+                      <GraduationCap className="w-4 h-4 text-indigo-600" />
+                      <span>University Representative? Sign In to Join Challenge</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-3">
               {(problem.solutionMatches || []).map((match, idx) => (
@@ -1887,6 +2394,20 @@ export const ProblemDetailView: React.FC = () => {
             <form onSubmit={handleUniversityAccept} className="space-y-4 text-xs">
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
+                  University / College / Lab Name:
+                </label>
+                <input
+                  type="text"
+                  value={acceptingUniversityName || currentUser?.organization || currentUser?.name || ''}
+                  onChange={(e) => setAcceptingUniversityName(e.target.value)}
+                  placeholder="e.g. BIT Mesra, NIT Jamshedpur"
+                  className="w-full p-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-blue-500 text-xs"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
                   Faculty Mentor Name & Dept:
                 </label>
                 <input
@@ -1933,6 +2454,44 @@ export const ProblemDetailView: React.FC = () => {
             </p>
 
             <form onSubmit={handleAuthorityStatusSubmit} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Responsible Statutory Department:
+                </label>
+                <select
+                  value={targetDepartment}
+                  onChange={(e) => setTargetDepartment(e.target.value)}
+                  className="w-full p-2.5 rounded-xl border border-slate-300 bg-white font-bold text-slate-800 focus:ring-2 focus:ring-amber-500 text-xs"
+                >
+                  <option value="Roads & Transport / PWD (Road Construction Department & RMC)">Roads & Transport / PWD (Road Construction Department & RMC)</option>
+                  <option value="Municipal Corporation / Sanitation (Urban Local Body)">Municipal Corporation / Sanitation (Urban Local Body)</option>
+                  <option value="Water & Sanitation / Drainage (DWSD)">Water & Sanitation / Drainage (DWSD)</option>
+                  <option value="Electricity / Energy Department (JBVNL)">Electricity / Energy Department (JBVNL)</option>
+                  <option value="Water Supply / PHED (Drinking Water & Sanitation Department)">Water Supply / PHED (Drinking Water & Sanitation Department)</option>
+                  <option value="Agriculture Department (Agriculture, Animal Husbandry & Cooperative)">Agriculture Department (Agriculture, Animal Husbandry & Cooperative)</option>
+                  <option value="Health Department (Health, Medical Education & Family Welfare)">Health Department (Health, Medical Education & Family Welfare)</option>
+                  <option value="School Education & Literacy Department">School Education & Literacy Department</option>
+                  <option value="Forest, Environment & Climate Change Department">Forest, Environment & Climate Change Department</option>
+                  <option value="Mines & Geology Department / State Pollution Control Board">Mines & Geology Department / State Pollution Control Board</option>
+                </select>
+                <span className="text-[10px] text-slate-500 mt-1 block">
+                  AI Recommended: <strong>{problem.assignedDepartment || problem.authorityDepartment || 'Pending Assignment'}</strong>
+                </span>
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1">
+                  Holding Field Authority / Officer:
+                </label>
+                <input
+                  type="text"
+                  value={targetAuthority}
+                  onChange={(e) => setTargetAuthority(e.target.value)}
+                  placeholder="e.g. Junior Engineer (Roads & Infrastructure), Ranchi Sadar"
+                  className="w-full p-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-amber-500 text-xs font-semibold"
+                />
+              </div>
+
               <div>
                 <label className="block font-bold text-slate-700 mb-1">
                   Ground Authority Status:

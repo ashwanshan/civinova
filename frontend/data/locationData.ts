@@ -502,31 +502,38 @@ export function getHierarchyRouting(
     }
   }
 
-  // Resolve Department based on civic category
+  // Resolve Department based on civic category and operational infrastructure context
   let assignedDepartment = 'Municipal & Rural Works Wing';
   let fieldRoleTitle = 'Junior Engineer / Field Inspection Officer';
   const cat = (category || '').toLowerCase();
+  const context = (blockOrVillage || '').toLowerCase();
 
-  if (cat.includes('water') || cat.includes('sanitation')) {
-    assignedDepartment = 'Drinking Water & Sanitation Department (DWSD)';
+  if (cat.includes('waste') || cat.includes('garbage') || context.includes('garbage') || context.includes('kachra') || context.includes('kuda') || context.includes('solid waste')) {
+    assignedDepartment = 'Municipal Corporation / Sanitation (Urban Local Body)';
+    fieldRoleTitle = 'Sanitation Field Inspector / Ward Officer';
+  } else if (cat.includes('drain') || cat.includes('sewer') || context.includes('drain') || context.includes('sewer') || context.includes('nali') || context.includes('waterlogging')) {
+    assignedDepartment = 'Water & Sanitation / Drainage (DWSD)';
+    fieldRoleTitle = 'Assistant Engineer / Drainage Division';
+  } else if (cat.includes('water') || context.includes('water supply') || context.includes('peyejal') || context.includes('pipeline')) {
+    assignedDepartment = 'Water Supply / PHED (Drinking Water & Sanitation Department)';
     fieldRoleTitle = 'Assistant Engineer / Block Water Incharge';
-  } else if (cat.includes('road') || cat.includes('transport')) {
-    assignedDepartment = 'Road Construction Department (RCD) & Local Body Works';
+  } else if (cat.includes('road') || cat.includes('transport') || context.includes('pothole') || context.includes('gaddha') || context.includes('sadak')) {
+    assignedDepartment = 'Roads & Transport / PWD (Road Construction Department & RMC)';
     fieldRoleTitle = 'Junior Engineer (Roads & Infrastructure)';
-  } else if (cat.includes('health') || cat.includes('medical')) {
-    assignedDepartment = 'Health, Medical Education & Family Welfare Department';
+  } else if (cat.includes('health') || cat.includes('medical') || context.includes('hospital') || context.includes('clinic')) {
+    assignedDepartment = 'Health Department (Health, Medical Education & Family Welfare)';
     fieldRoleTitle = 'Block Medical Officer (BMO) / Health Center Incharge';
-  } else if (cat.includes('education') || cat.includes('school')) {
-    assignedDepartment = 'School Education & Literacy Department';
+  } else if (cat.includes('education') || cat.includes('school') || context.includes('school') || context.includes('classroom')) {
+    assignedDepartment = 'Education Department (School Education & Literacy)';
     fieldRoleTitle = 'Block Education Extension Officer (BEEO)';
-  } else if (cat.includes('agriculture') || cat.includes('irrigation')) {
-    assignedDepartment = 'Agriculture, Animal Husbandry & Cooperative Department';
+  } else if (cat.includes('agriculture') || cat.includes('irrigation') || context.includes('kisan') || context.includes('crop') || context.includes('farming')) {
+    assignedDepartment = 'Agriculture Department (Agriculture, Animal Husbandry & Cooperative)';
     fieldRoleTitle = 'Block Agriculture Officer (BAO)';
   } else if (cat.includes('environment') || cat.includes('forest')) {
     assignedDepartment = 'Forest, Environment & Climate Change Department';
     fieldRoleTitle = 'Range Forest Officer (RFO) / Environment Inspector';
-  } else if (cat.includes('energy') || cat.includes('electric')) {
-    assignedDepartment = 'Energy Department & JBVNL Electricity Utility';
+  } else if (cat.includes('energy') || cat.includes('electric') || cat.includes('power') || context.includes('streetlight') || context.includes('batti')) {
+    assignedDepartment = 'Electricity / Energy Department (JBVNL)';
     fieldRoleTitle = 'Assistant Electrical Engineer (AEE)';
   } else if (cat.includes('mining') || cat.includes('pollution')) {
     assignedDepartment = 'Mines & Geology Department / State Pollution Control Board';

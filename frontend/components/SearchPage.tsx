@@ -22,14 +22,19 @@ export const SearchPage: React.FC = () => {
 
   const categories = [
     'All',
-    'Smart Classrooms & Digital EdTech',
-    'Vernacular & Multilingual AI Tutoring',
-    'STEM, Robotics & Virtual Science Labs',
-    'Dropout Prevention & Student Retention',
-    'Special Needs & Inclusive Education',
-    'Vocational & Skill-Based Training (NEP 2020)',
-    'Teacher Enablement & Adaptive Pedagogy',
-    'School Infrastructure & Student Nutrition',
+    'Roads & Transport',
+    'Water & Sanitation',
+    'Energy',
+    'Education',
+    'Healthcare',
+    'Agriculture',
+    'Environment',
+    'Digital/Public Services',
+    'Livelihood',
+    'Accessibility',
+    'Women & Child Welfare',
+    'Rural Development',
+    'Other',
   ];
 
   const priorities = ['All', 'Critical', 'High', 'Medium'];
@@ -82,8 +87,22 @@ export const SearchPage: React.FC = () => {
     }
 
     // Category
-    if (selectedCategory && selectedCategory !== 'All' && prob.category !== selectedCategory) {
-      return false;
+    if (selectedCategory && selectedCategory !== 'All') {
+      const probCat = (prob.category || '').toLowerCase();
+      const selCat = selectedCategory.toLowerCase();
+      let matchesCategory = probCat === selCat;
+      if (!matchesCategory) {
+        if (selCat === 'roads & transport') matchesCategory = probCat.includes('road') || probCat.includes('transport') || probCat.includes('pothole');
+        else if (selCat === 'water & sanitation') matchesCategory = probCat.includes('water') || probCat.includes('sanitation') || probCat.includes('sewer') || probCat.includes('drain');
+        else if (selCat === 'energy') matchesCategory = probCat.includes('energy') || probCat.includes('electric') || probCat.includes('power') || probCat.includes('light');
+        else if (selCat === 'education') matchesCategory = probCat.includes('education') || probCat.includes('school') || probCat.includes('edtech') || probCat.includes('classroom');
+        else if (selCat === 'healthcare') matchesCategory = probCat.includes('health') || probCat.includes('hospital') || probCat.includes('medical');
+        else if (selCat === 'agriculture') matchesCategory = probCat.includes('agri') || probCat.includes('crop') || probCat.includes('farmer');
+        else if (selCat === 'environment') matchesCategory = probCat.includes('environ') || probCat.includes('pollution') || probCat.includes('waste');
+        else if (selCat === 'digital/public services') matchesCategory = probCat.includes('digital') || probCat.includes('public');
+        else matchesCategory = probCat.includes(selCat);
+      }
+      if (!matchesCategory) return false;
     }
 
     // Priority

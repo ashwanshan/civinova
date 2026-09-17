@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { UserRole, UserProfile, Language } from '../types';
 import { INDIAN_STATES, JHARKHAND_DISTRICTS, INSTITUTION_DIRECTORY, searchInstitutions, getJharkhandDistrict, GLOBAL_COUNTRIES } from '../data/locationData';
@@ -32,20 +32,29 @@ import { JharkhandEmblem } from './JharkhandEmblem';
 import { ApiClient } from '../utils/apiClient';
 
 export const LoginModal: React.FC = () => {
-  const { isLoginModalOpen, setIsLoginModalOpen, loginModalMode, setLoginModalMode, login, language, setActiveView } = useApp();
+  const {
+    isLoginModalOpen,
+    setIsLoginModalOpen,
+    loginModalMode,
+    setLoginModalMode,
+    loginModalInitialRole,
+    setLoginModalInitialRole,
+    login,
+    language,
+    setActiveView,
+  } = useApp();
   const t = useTranslation(language);
 
   // Active Auth Mode
   const [authMode, setAuthMode] = useState<'login' | 'register' | 'forgot'>(loginModalMode || 'login');
 
-  React.useEffect(() => {
-    if (loginModalMode) {
-      setAuthMode(loginModalMode);
-    }
-  }, [loginModalMode, isLoginModalOpen]);
-
   // Sign In Form State
-  const [loginRole, setLoginRole] = useState<UserRole>('citizen');
+  const [loginRole, setLoginRole] = useState<UserRole>(() => {
+    if (loginModalInitialRole) {
+      return (loginModalInitialRole === 'government' ? 'government_employee' : loginModalInitialRole) as UserRole;
+    }
+    return 'citizen';
+  });
   const [loginEmailOrPhone, setLoginEmailOrPhone] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
@@ -54,13 +63,33 @@ export const LoginModal: React.FC = () => {
   const [rememberMe, setRememberMe] = useState(true);
 
   // Multi-Role Register Form State
-  const [regRole, setRegRole] = useState<UserRole>('citizen');
+  const [regRole, setRegRole] = useState<UserRole>(() => {
+    if (loginModalInitialRole) {
+      return (loginModalInitialRole === 'government' ? 'government_employee' : loginModalInitialRole) as UserRole;
+    }
+    return 'citizen';
+  });
+
+  React.useEffect(() => {
+    if (loginModalMode) {
+      setAuthMode(loginModalMode);
+    }
+    if (loginModalInitialRole) {
+      const normRole = (loginModalInitialRole === 'government' ? 'government_employee' : loginModalInitialRole) as UserRole;
+      setLoginRole(normRole);
+      setRegRole(normRole);
+    }
+  }, [loginModalMode, loginModalInitialRole, isLoginModalOpen]);
   const [regFullName, setRegFullName] = useState('');
   const [regEmail, setRegEmail] = useState('');
   const [regPhone, setRegPhone] = useState('');
   const [regOrganization, setRegOrganization] = useState('');
   const [regDepartment, setRegDepartment] = useState('');
   const [regDesignation, setRegDesignation] = useState('');
+  const [regEmployeeId, setRegEmployeeId] = useState('');
+  const [regQualification, setRegQualification] = useState('');
+  const [departmentList, setDepartmentList] = useState<any[]>([]);
+  const [pendingApprovalSuccess, setPendingApprovalSuccess] = useState<string | null>(null);
   const [regCourse, setRegCourse] = useState('');
   const [regBranch, setRegBranch] = useState('');
   const [regProfilePhotoUrl, setRegProfilePhotoUrl] = useState('');
@@ -90,6 +119,20 @@ export const LoginModal: React.FC = () => {
   const [isRegistering, setIsRegistering] = useState(false);
   const [showRegPass, setShowRegPass] = useState(false);
 
+  // Fetch departments for department dropdown
+  useEffect(() => {
+    ApiClient.getDepartments()
+      .then((depts) => {
+        if (Array.isArray(depts)) {
+          setDepartmentList(depts);
+          if (depts.length > 0 && !regDepartment) {
+            setRegDepartment(depts[0].name);
+          }
+        }
+      })
+      .catch((err) => console.warn('Could not load departments in LoginModal:', err));
+  }, []);
+
   // Forgot Password Form State
   const [forgotEmailOrPhone, setForgotEmailOrPhone] = useState('');
   const [resetToken, setResetToken] = useState('');
@@ -110,11 +153,15 @@ export const LoginModal: React.FC = () => {
       case 'university':
         return t.loginRoleUniversityLabel || 'University & Research Lab';
       case 'government':
-        return t.loginRoleGovernmentLabel || 'Government / Authority';
+      case 'government_employee':
+        return 'Government Employee (Department)';
       case 'industry':
         return t.loginRoleCompanyLabel || 'Company / Industry Partner';
       case 'scientist':
         return 'Verified Scientist / Researcher';
+      case 'admin':
+      case 'super_admin':
+        return 'Administrator (CiviNova)';
       default:
         return role;
     }
@@ -220,13 +267,17 @@ export const LoginModal: React.FC = () => {
         setRegError(`${t.labOrDepartment} is required.`);
         return;
       }
-    } else if (regRole === 'government') {
+    } else if (regRole === 'government' || regRole === 'government_employee') {
       if (!regDepartment.trim()) {
-        setRegError(`${t.department} is required.`);
+        setRegError(`${t.department || 'Department'} is required.`);
         return;
       }
       if (!regDesignation.trim()) {
-        setRegError(`${t.designation} is required.`);
+        setRegError(`${t.designation || 'Designation'} is required.`);
+        return;
+      }
+      if (!regEmployeeId.trim()) {
+        setRegError('Employee ID / Statutory Service Number is required.');
         return;
       }
     } else if (regRole === 'industry') {
@@ -265,16 +316,18 @@ export const LoginModal: React.FC = () => {
     setIsRegistering(true);
     try {
       const data = await ApiClient.register({
-        role: regRole,
+        role: regRole === 'government' ? 'government_employee' : regRole,
         fullName: name,
         name: name,
         emailOrPhone: identifier,
         email: emailVal || undefined,
         phone: phoneVal || undefined,
-        organization: regOrganization.trim() || undefined,
+        employeeId: (regRole === 'government' || regRole === 'government_employee') ? regEmployeeId.trim() : undefined,
+        organization: (regRole === 'government' || regRole === 'government_employee') ? regDepartment.trim() : (regOrganization.trim() || undefined),
         institution: regRole === 'scientist' ? regOrganization.trim() : undefined,
         department: regDepartment.trim() || undefined,
         designation: regDesignation.trim() || (regRole === 'scientist' ? 'Principal Researcher' : undefined),
+        qualification: regRole === 'scientist' ? regQualification.trim() : undefined,
         course: regCourse.trim() || undefined,
         branch: regBranch.trim() || undefined,
         profilePhotoUrl: regProfilePhotoUrl.trim() || undefined,
@@ -282,8 +335,8 @@ export const LoginModal: React.FC = () => {
         confirmPassword: regConfirmPassword,
         preferredLanguage: regLanguage,
         country: regCountry,
-        state: regRole === 'citizen' ? 'Jharkhand' : regState,
-        district: regRole === 'citizen' ? regDistrict : undefined,
+        state: (regRole === 'citizen' || regRole === 'government' || regRole === 'government_employee') ? 'Jharkhand' : regState,
+        district: (regRole === 'citizen' || regRole === 'government' || regRole === 'government_employee') ? regDistrict : undefined,
         city: regCity.trim() || undefined,
         village: regVillage.trim() || undefined,
         academicLevel: regRole === 'student' ? regAcademicLevel : undefined,
@@ -303,6 +356,14 @@ export const LoginModal: React.FC = () => {
         researchExperience: regRole === 'scientist' ? regResearchExperience.trim() || undefined : undefined,
         supportingDocumentUrl: regRole === 'scientist' ? regSupportingDocumentUrl.trim() || undefined : undefined,
       });
+
+      // If registered account requires administrator approval, do NOT auto-login to dashboard
+      if (data.isPendingApproval || data.user?.approvalStatus === 'PENDING_APPROVAL') {
+        setPendingApprovalSuccess(
+          'Registration successful.\n\nYour account has been submitted for administrator approval.\n\nYou will be able to login after approval.'
+        );
+        return;
+      }
 
       login({
         ...data.user,
@@ -398,55 +459,47 @@ export const LoginModal: React.FC = () => {
   }[] = [
     {
       role: 'citizen',
-      label: t.loginRoleCitizenLabel || 'Citizen',
+      label: 'Citizen',
       tag: 'Jharkhand Residents',
-      sub: language === 'hi' ? 'झारखण्ड में नागरिक समस्याओं की रिपोर्ट और ट्रैकिंग करें' : 'Report and track civic problems in Jharkhand',
+      sub: language === 'hi' ? 'नागरिक समस्याओं की रिपोर्ट और ट्रैकिंग करें' : 'Report and track civic problems in Jharkhand',
       note: language === 'hi' ? 'झारखण्ड के निवासी वास्तविक नागरिक समस्याओं की रिपोर्ट और ट्रैकिंग कर सकते हैं।' : 'Report and track civic problems in Jharkhand with statutory authority accountability.',
       icon: <Users className="w-4 h-4 shrink-0" />,
     },
     {
       role: 'student',
-      label: t.loginRoleStudentLabel || 'Student Innovator',
-      tag: 'Pan-India Students',
-      sub: language === 'hi' ? 'वास्तविक नागरिक चुनौतियों के लिए समाधान बनाएं' : 'Build solutions for real civic challenges',
-      note: language === 'hi' ? 'अखिल भारतीय छात्र वास्तविक नागरिक चुनौतियों के लिए तकनीकी नवाचार समाधान बना सकते हैं।' : 'Build solutions for real civic challenges with AI evaluations and R&D milestone tracking.',
+      label: 'Student',
+      tag: 'Student Innovator',
+      sub: language === 'hi' ? 'वास्तविक नागरिक चुनौतियों के लिए समाधान बनाएं' : 'Build prototypes & solve real civic challenges',
+      note: language === 'hi' ? 'छात्र अनुसंधान टीमों से जुड़ें और तकनीकी प्रोटोटाइप बनाएं।' : 'Join university research teams and submit innovative technical prototypes.',
       icon: <GraduationCap className="w-4 h-4 shrink-0" />,
     },
     {
       role: 'university',
-      label: t.loginRoleUniversityLabel || 'University / Research Lab',
-      tag: 'Pan-India Institutions',
-      sub: language === 'hi' ? 'नवाचारों का अनुसंधान, सत्यापन और विस्तार करें' : 'Research, validate and scale innovations',
-      note: language === 'hi' ? 'विश्वविद्यालय और अनुसंधान प्रयोगशालाएं छात्र नवाचारों का अनुसंधान, सत्यापन और विस्तार करती हैं।' : 'Research, validate and scale innovations through institutional faculty mentorship and labs.',
+      label: 'University',
+      tag: 'R&D Labs & Institutions',
+      sub: language === 'hi' ? 'नवाचारों का अनुसंधान, सत्यापन और विस्तार करें' : 'Adopt challenges for lab R&D and mentor teams',
+      note: language === 'hi' ? 'विश्वविद्यालय अनुसंधान प्रयोगशालाएं और संकाय R&D नेतृत्व करते हैं।' : 'Adopt high-impact civic challenges for academic lab R&D and pilot deployment.',
       icon: <Building2 className="w-4 h-4 shrink-0" />,
     },
     {
-      role: 'scientist',
-      label: 'Scientist / Researcher',
-      tag: 'Verified Scientific R&D',
-      sub: language === 'hi' ? 'गंभीर पर्यावरणीय और वैज्ञानिक चुनौतियों पर अनुसंधान करें' : 'Conduct advanced research on serious environmental & scientific challenges',
-      note: language === 'hi' ? 'सत्यापित वैज्ञानिक खनन प्रदूषण, जल संदूषण और स्वास्थ्य चुनौतियों के लिए अनुसंधान प्रस्ताव प्रस्तुत कर सकते हैं।' : 'Verified scientists conduct multidisciplinary R&D on mining pollution, respiratory illnesses, and water toxicity with statutory peer review.',
-      icon: <FlaskConical className="w-4 h-4 shrink-0" />,
-    },
-    {
-      role: 'industry',
-      label: t.loginRoleCompanyLabel || 'Company / Industry Partner',
-      tag: 'Pan-India Industry & CSR',
-      sub: language === 'hi' ? 'प्रौद्योगिकी, CSR और कार्यान्वयन सहायता प्रदान करें' : 'Provide technology, CSR and implementation support',
-      note: language === 'hi' ? 'कंपनियां और CSR भागीदार प्रौद्योगिकी, मेंटरशिप और पायलट साझेदारी सहायता प्रदान करते हैं।' : 'Provide technology, CSR and implementation support for civic innovation projects across India.',
-      icon: <Briefcase className="w-4 h-4 shrink-0" />,
-    },
-    {
-      role: 'government',
-      label: t.loginRoleGovernmentLabel || 'Government / Authority',
-      tag: 'Statutory Authorities',
-      sub: language === 'hi' ? 'नागरिक चुनौतियों का प्रबंधन और समाधान करें' : 'Manage and resolve civic challenges',
-      note: language === 'hi' ? 'अधिकृत विभागीय अधिकारी जमीनी कार्यों का प्रबंधन और स्थिति अद्यतन करते हैं।' : 'Manage and resolve civic challenges with official ground progress and verification evidence.',
+      role: 'government_employee',
+      label: 'Government Officer',
+      tag: 'Common Sign In Portal',
+      sub: language === 'hi' ? 'विभागीय डैशबोर्ड और कार्य आदेश' : 'Department officers & jurisdiction field actions',
+      note: language === 'hi' ? 'प्रत्येक अधिकृत विभागीय अधिकारी अपने व्यक्तिगत क्रेडेंशियल्स से यहाँ साइन इन करते हैं।' : 'Single common sign in gateway for all department officers to access assigned complaints with individual credentials.',
       icon: <Landmark className="w-4 h-4 shrink-0" />,
+    },
+    {
+      role: 'scientist',
+      label: 'Scientist / Expert',
+      tag: 'Verified Scientific R&D',
+      sub: language === 'hi' ? 'गंभीर पर्यावरणीय और वैज्ञानिक चुनौतियों पर अनुसंधान' : 'Conduct advanced research on serious challenges',
+      note: language === 'hi' ? 'सत्यापित वैज्ञानिक अनुसंधान प्रस्ताव प्रस्तुत और समीक्षा कर सकते हैं।' : 'Verified scientists conduct multidisciplinary R&D with institutional credentials.',
+      icon: <FlaskConical className="w-4 h-4 shrink-0" />,
     },
   ];
 
-  const currentLoginRoleOption = loginRoleOptions.find((r) => r.role === loginRole) || loginRoleOptions[0];
+  const currentLoginRoleOption = loginRoleOptions.find((r) => r.role === loginRole || (r.role === 'government_employee' && loginRole === 'government')) || loginRoleOptions[0];
 
   const roleOptions: { role: UserRole; label: string; desc: string; icon: React.ReactNode }[] = [
     {
@@ -454,6 +507,18 @@ export const LoginModal: React.FC = () => {
       label: t.loginRoleCitizenLabel || 'Citizen',
       desc: language === 'hi' ? 'झारखण्ड में नागरिक समस्याओं की रिपोर्ट और ट्रैकिंग करें' : 'Report and track civic problems in Jharkhand',
       icon: <Users className="w-4 h-4" />,
+    },
+    {
+      role: 'government_employee',
+      label: 'Government Employee',
+      desc: language === 'hi' ? 'विभागीय अधिकारी (प्रशासक अनुमोदन आवश्यक)' : 'Department officer (Requires Admin Approval)',
+      icon: <Landmark className="w-4 h-4" />,
+    },
+    {
+      role: 'scientist',
+      label: 'Scientist / Researcher',
+      desc: language === 'hi' ? 'वैज्ञानिक विशेषज्ञ (प्रशासक अनुमोदन आवश्यक)' : 'Scientific R&D expert (Requires Admin Approval)',
+      icon: <FlaskConical className="w-4 h-4" />,
     },
     {
       role: 'student',
@@ -466,12 +531,6 @@ export const LoginModal: React.FC = () => {
       label: t.loginRoleUniversityLabel || 'University / Research Lab',
       desc: language === 'hi' ? 'नवाचारों का अनुसंधान, सत्यापन और विस्तार करें' : 'Research, validate and scale innovations',
       icon: <Building2 className="w-4 h-4" />,
-    },
-    {
-      role: 'scientist',
-      label: 'Scientist / Researcher',
-      desc: language === 'hi' ? 'गंभीर वैज्ञानिक और पर्यावरणीय चुनौतियों के लिए अनुसंधान प्रस्ताव प्रस्तुत करें' : 'Submit specialized scientific proposals for serious environmental & health challenges',
-      icon: <FlaskConical className="w-4 h-4" />,
     },
     {
       role: 'industry',
@@ -564,6 +623,9 @@ export const LoginModal: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              if (regRole === 'government_employee' || regRole === 'government') {
+                setLoginRole('government_employee');
+              }
               setAuthMode('login');
               setLoginError(null);
             }}
@@ -580,7 +642,7 @@ export const LoginModal: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              setRegRole(loginRole === 'government' ? 'citizen' : loginRole);
+              setRegRole(loginRole === 'government' || loginRole === 'government_employee' ? 'government_employee' : loginRole);
               setAuthMode('register');
               setRegError(null);
             }}
@@ -607,7 +669,40 @@ export const LoginModal: React.FC = () => {
 
         {/* Modal Body */}
         <div className="p-6 sm:p-8 max-h-[75vh] overflow-y-auto">
-          {/* ================= MODE: SIGN IN ================= */}
+          {/* Pending Approval Success Notice Screen */}
+          {pendingApprovalSuccess ? (
+            <div className="py-6 text-center space-y-4 animate-in fade-in zoom-in-95 duration-150">
+              <div className="w-16 h-16 rounded-2xl bg-emerald-100 text-emerald-700 flex items-center justify-center mx-auto shadow-sm">
+                <CheckCircle2 className="w-10 h-10" />
+              </div>
+              <div>
+                <h3 className="text-lg font-bold text-slate-900">Registration Submitted</h3>
+                <div className="mt-3 p-4 bg-emerald-50/80 border border-emerald-200 rounded-xl text-xs text-slate-700 space-y-2 text-left">
+                  <p className="font-semibold text-emerald-950">
+                    Your account has been submitted for administrator approval.
+                  </p>
+                  <p className="text-slate-600 leading-relaxed">
+                    The CiviNova Super Administrator reviews employee service credentials and scientific credentials to ensure secure governance.
+                  </p>
+                  <p className="text-emerald-800 font-bold">
+                    You will be able to login after approval.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingApprovalSuccess(null);
+                  setAuthMode('login');
+                }}
+                className="w-full py-3 bg-[#006837] hover:bg-[#00522c] text-white font-bold rounded-xl text-xs sm:text-sm shadow-xs transition cursor-pointer"
+              >
+                Return to Sign In
+              </button>
+            </div>
+          ) : (
+            <>
+              {/* ================= MODE: SIGN IN ================= */}
           {authMode === 'login' && (
             <form onSubmit={handleLoginSubmit} className="space-y-4">
               {/* Header Title & Subtitle */}
@@ -637,8 +732,8 @@ export const LoginModal: React.FC = () => {
                   aria-label={t.loginChooseParticipation || "Choose how you're participating"}
                   className="grid grid-cols-1 sm:grid-cols-2 gap-2.5"
                 >
-                  {loginRoleOptions.map((item) => {
-                    const isSelected = loginRole === item.role;
+                  {loginRoleOptions.map((item, index) => {
+                    const isSelected = loginRole === item.role || (item.role === 'government_employee' && loginRole === 'government');
                     return (
                       <button
                         key={item.role}
@@ -650,39 +745,28 @@ export const LoginModal: React.FC = () => {
                         onClick={() => {
                           setLoginRole(item.role);
                           setLoginError(null);
-                          if (item.role === 'government') {
-                            if (!loginEmailOrPhone || loginEmailOrPhone.includes('citizen') || loginEmailOrPhone.includes('student') || loginEmailOrPhone.includes('university')) {
+                          if (!loginEmailOrPhone) {
+                            if (item.role === 'government_employee' || item.role === 'government') {
                               setLoginEmailOrPhone('govt@gmail.com');
                               setLoginPassword('123456');
-                            }
-                          } else if (item.role === 'citizen') {
-                            if (!loginEmailOrPhone || loginEmailOrPhone === 'govt@gmail.com') {
+                            } else if (item.role === 'citizen') {
                               setLoginEmailOrPhone('citizen@gmail.com');
                               setLoginPassword('123456');
-                            }
-                          } else if (item.role === 'student') {
-                            if (!loginEmailOrPhone || loginEmailOrPhone === 'govt@gmail.com') {
+                            } else if (item.role === 'student') {
                               setLoginEmailOrPhone('student@gmail.com');
                               setLoginPassword('123456');
-                            }
-                          } else if (item.role === 'university') {
-                            if (!loginEmailOrPhone || loginEmailOrPhone === 'govt@gmail.com') {
+                            } else if (item.role === 'university') {
                               setLoginEmailOrPhone('university@gmail.com');
                               setLoginPassword('123456');
-                            }
-                          } else if (item.role === 'industry') {
-                            if (!loginEmailOrPhone || loginEmailOrPhone === 'govt@gmail.com') {
-                              setLoginEmailOrPhone('company@gmail.com');
-                              setLoginPassword('123456');
-                            }
-                          } else if (item.role === 'scientist') {
-                            if (!loginEmailOrPhone || loginEmailOrPhone === 'govt@gmail.com') {
+                            } else if (item.role === 'scientist') {
                               setLoginEmailOrPhone('scientist@gmail.com');
                               setLoginPassword('123456');
                             }
                           }
                         }}
                         className={`text-left p-3 rounded-xl border transition-all cursor-pointer focus:outline-hidden focus:ring-2 focus:ring-emerald-500 flex flex-col justify-between ${
+                          index === 4 ? 'sm:col-span-2' : ''
+                        } ${
                           isSelected
                             ? 'border-[#006837] bg-emerald-50/80 text-[#006837] ring-2 ring-emerald-600/30 shadow-xs'
                             : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50/80 text-slate-700'
@@ -725,6 +809,28 @@ export const LoginModal: React.FC = () => {
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Administrative Access Link */}
+                <div className="flex items-center justify-between p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                  <div className="flex items-center gap-1.5 font-medium">
+                    <ShieldCheck className="w-4 h-4 text-emerald-800 shrink-0" />
+                    <span>Administrative Access:</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsLoginModalOpen(false);
+                      setActiveView('admin');
+                      if (typeof window !== 'undefined') {
+                        window.history.pushState({}, '', '/admin/login');
+                      }
+                    }}
+                    className="font-bold text-[#006837] hover:underline cursor-pointer flex items-center gap-1"
+                  >
+                    <span>/admin/login</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </button>
                 </div>
 
                 {/* Explanatory one-liner below selected role */}
@@ -771,8 +877,8 @@ export const LoginModal: React.FC = () => {
                     const val = e.target.value;
                     setLoginEmailOrPhone(val);
                     const clean = val.trim().toLowerCase();
-                    if ((clean === 'govt@gmail.com' || clean === 'govt@civinova.org') && loginRole !== 'government') {
-                      setLoginRole('government');
+                    if ((clean === 'govt@gmail.com' || clean === 'govt@civinova.org') && loginRole !== 'government' && loginRole !== 'government_employee') {
+                      setLoginRole('government_employee');
                     } else if ((clean === 'citizen@gmail.com' || clean === 'citizen@civinova.org') && loginRole !== 'citizen') {
                       setLoginRole('citizen');
                     } else if ((clean === 'student@gmail.com' || clean === 'student@civinova.org') && loginRole !== 'student') {
@@ -785,7 +891,11 @@ export const LoginModal: React.FC = () => {
                       setLoginRole('scientist');
                     }
                   }}
-                  placeholder="name@example.com or 9835144821"
+                  placeholder={
+                    loginRole === 'government' || loginRole === 'government_employee'
+                      ? 'Official Email (e.g. officer@ranchi.gov.in) or Employee ID'
+                      : 'name@example.com or 9835144821'
+                  }
                   className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
                 />
               </div>
@@ -853,7 +963,7 @@ export const LoginModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    setRegRole(loginRole);
+                    setRegRole(loginRole === 'government' || loginRole === 'government_employee' ? 'government_employee' : loginRole);
                     setAuthMode('register');
                     setRegError(null);
                   }}
@@ -913,39 +1023,32 @@ export const LoginModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* Government Official Account Notice */}
-                <div className="mt-2.5 p-2.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-600">
-                  <div className="flex items-center gap-1.5 text-[11px] text-slate-600">
-                    <span>🏛️</span>
-                    <span>
-                      {language === 'hi'
-                        ? 'सरकारी अधिकारी खाता आधिकारिक रूप से अधिकृत है।'
-                        : 'Government Officer accounts are officially provisioned.'}
-                    </span>
+                {/* Government & Scientist Administrator Approval Notice */}
+                {(regRole === 'government_employee' || regRole === 'government' || regRole === 'scientist') && (
+                  <div className="mt-2.5 p-3 rounded-xl bg-amber-50/90 border border-amber-200/90 flex items-start gap-2 text-xs text-amber-900">
+                    <ShieldCheck className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-bold block">Administrator Approval Required</span>
+                      <span>
+                        {regRole === 'scientist'
+                          ? 'Scientist registrations require formal verification of research credentials by the Administrator before access is granted.'
+                          : 'Government Employee accounts are verified against official department records and require approval from the CiviNova Administrator.'}
+                      </span>
+                    </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setAuthMode('login');
-                      setLoginRole('government');
-                      setLoginEmailOrPhone('govt@gmail.com');
-                      setLoginPassword('123456');
-                    }}
-                    className="text-[11px] font-bold text-[#006837] hover:underline cursor-pointer whitespace-nowrap min-h-[30px] inline-flex items-center"
-                  >
-                    {language === 'hi' ? 'अधिकारी लॉगिन करें →' : 'Official Officer Sign In →'}
-                  </button>
-                </div>
+                )}
               </div>
 
               {/* 2. DYNAMIC ROLE-SPECIFIC FIELDS */}
               {/* Common / Primary Name field */}
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">
-                  {regRole === 'government'
-                    ? (t.officerName || 'Officer Name')
+                  {regRole === 'government' || regRole === 'government_employee'
+                    ? (t.officerName || 'Officer Full Name')
                     : regRole === 'university' || regRole === 'industry'
                     ? (t.contactPerson || 'Contact Person')
+                    : regRole === 'scientist'
+                    ? 'Scientist Full Name'
                     : (t.fullName || 'Full Name')}
                 </label>
                 <input
@@ -954,8 +1057,8 @@ export const LoginModal: React.FC = () => {
                   value={regFullName}
                   onChange={(e) => setRegFullName(e.target.value)}
                   placeholder={
-                    regRole === 'government'
-                      ? 'e.g. Manoj Jaiswal'
+                    regRole === 'government' || regRole === 'government_employee'
+                      ? 'e.g. Er. Rajesh Kumar'
                       : regRole === 'university'
                       ? 'e.g. Dr. Anandita Sen'
                       : regRole === 'industry'
@@ -1253,22 +1356,56 @@ export const LoginModal: React.FC = () => {
               )}
 
               {/* Government Role Fields */}
-              {regRole === 'government' && (
+              {(regRole === 'government' || regRole === 'government_employee') && (
                 <div className="space-y-3">
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">{t.department || 'Department'}</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Civic Department <span className="text-red-500">*</span>
+                      </label>
+                      {departmentList.length > 0 ? (
+                        <select
+                          value={regDepartment}
+                          onChange={(e) => setRegDepartment(e.target.value)}
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden bg-white truncate"
+                        >
+                          {departmentList.map((d) => (
+                            <option key={d.id} value={d.name}>
+                              {d.name} ({d.code})
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          required
+                          value={regDepartment}
+                          onChange={(e) => setRegDepartment(e.target.value)}
+                          placeholder="e.g. Public Works Department (PWD)"
+                          className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                        />
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Employee ID / Code <span className="text-red-500">*</span>
+                      </label>
                       <input
                         type="text"
                         required
-                        value={regDepartment}
-                        onChange={(e) => setRegDepartment(e.target.value)}
-                        placeholder="e.g. Road Construction Department"
-                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                        value={regEmployeeId}
+                        onChange={(e) => setRegEmployeeId(e.target.value)}
+                        placeholder="e.g. EMP-JH-PWD-4029"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden font-mono"
                       />
                     </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     <div>
-                      <label className="block text-xs font-bold text-slate-700 mb-1">{t.designation || 'Designation'}</label>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Official Designation <span className="text-red-500">*</span>
+                      </label>
                       <input
                         type="text"
                         required
@@ -1278,20 +1415,20 @@ export const LoginModal: React.FC = () => {
                         className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
                       />
                     </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">Assigned District (Jharkhand)</label>
-                    <select
-                      value={regDistrict}
-                      onChange={(e) => setRegDistrict(e.target.value)}
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden bg-white"
-                    >
-                      {JHARKHAND_DISTRICTS.map((d) => (
-                        <option key={d.name} value={d.name}>
-                          {d.name} ({d.hindiName})
-                        </option>
-                      ))}
-                    </select>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">Assigned District (Jharkhand)</label>
+                      <select
+                        value={regDistrict}
+                        onChange={(e) => setRegDistrict(e.target.value)}
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden bg-white"
+                      >
+                        {JHARKHAND_DISTRICTS.map((d) => (
+                          <option key={d.name} value={d.name}>
+                            {d.name} ({d.hindiName})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1579,18 +1716,32 @@ export const LoginModal: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Research Experience & Focus Areas */}
-                  <div>
-                    <label className="block text-xs font-bold text-slate-700 mb-1">
-                      Research Experience & Focus Areas
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={regResearchExperience}
-                      onChange={(e) => setRegResearchExperience(e.target.value)}
-                      placeholder="Briefly describe your lab's active research, methodology, and focus areas (e.g., heavy-metal remediation, respiratory air quality, toxicological modeling)..."
-                      className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden resize-none"
-                    />
+                  {/* Qualification & Experience */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Highest Qualification
+                      </label>
+                      <input
+                        type="text"
+                        value={regQualification}
+                        onChange={(e) => setRegQualification(e.target.value)}
+                        placeholder="e.g. Ph.D. in Environmental Science, M.Tech"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1">
+                        Years of Research Experience
+                      </label>
+                      <input
+                        type="text"
+                        value={regResearchExperience}
+                        onChange={(e) => setRegResearchExperience(e.target.value)}
+                        placeholder="e.g. 7+ Years / Postdoctoral"
+                        className="w-full px-3.5 py-2 rounded-xl border border-slate-200 text-xs sm:text-sm focus:ring-2 focus:ring-emerald-500 focus:outline-hidden"
+                      />
+                    </div>
                   </div>
 
                   {/* Supporting Credentials / Portfolio URL */}
@@ -1615,7 +1766,7 @@ export const LoginModal: React.FC = () => {
                   <label className="block text-xs font-bold text-slate-700 mb-1">
                     {regRole === 'industry'
                       ? 'Work / Official Email'
-                      : regRole === 'government' || regRole === 'university'
+                      : regRole === 'government' || regRole === 'government_employee' || regRole === 'university'
                       ? (t.officialEmail || 'Official Email')
                       : (t.emailAddress || 'Email')}
                   </label>
@@ -1696,7 +1847,13 @@ export const LoginModal: React.FC = () => {
                 disabled={isRegistering}
                 className="w-full py-3 bg-[#006837] hover:bg-[#00522c] text-white font-bold rounded-xl text-xs sm:text-sm shadow-xs transition disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer mt-2"
               >
-                {isRegistering ? 'Registering Account...' : (t.createAccount || 'Create Account')}
+                {isRegistering
+                  ? 'Submitting...'
+                  : (regRole === 'government_employee' || regRole === 'government')
+                  ? 'Submit Employee Registration for Approval'
+                  : regRole === 'scientist'
+                  ? 'Submit for Approval'
+                  : (t.createAccount || 'Create Account')}
                 <ArrowRight className="w-4 h-4" />
               </button>
 
@@ -1705,6 +1862,9 @@ export const LoginModal: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
+                    if (regRole === 'government_employee' || regRole === 'government') {
+                      setLoginRole('government_employee');
+                    }
                     setAuthMode('login');
                     setLoginError(null);
                   }}
@@ -1822,7 +1982,8 @@ export const LoginModal: React.FC = () => {
               </div>
             </div>
           )}
-
+            </>
+          )}
         </div>
       </div>
     </div>

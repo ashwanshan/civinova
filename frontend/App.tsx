@@ -16,6 +16,7 @@ import { LoginModal } from './components/LoginModal';
 import { UserProfileView } from './components/UserProfileView';
 import { InnovationSubmissionFlow } from './components/InnovationSubmissionFlow';
 import { ScientistDashboard } from './components/ScientistDashboard';
+import { AdminDashboard } from './components/AdminDashboard';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { BottomNav } from './components/BottomNav';
 
@@ -63,6 +64,7 @@ const MainContent: React.FC = () => {
         {activeView === 'student' && <StudentChallenges />}
         {activeView === 'industry' && <IndustryPortal />}
         {activeView === 'government' && <GovernmentDashboard />}
+        {activeView === 'admin' && <AdminDashboard />}
         {(activeView === 'scientist-dashboard' || (activeView as any) === 'scientist') && <ScientistDashboard />}
         {activeView === 'impact-stories' && <ImpactStoriesPage />}
         {activeView === 'search' && <SearchPage />}
@@ -74,16 +76,18 @@ const MainContent: React.FC = () => {
 
 export function App() {
   return (
-    <AppProvider>
-      <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 font-sans selection:bg-emerald-600 selection:text-white overflow-x-hidden">
-        <Navbar />
-        <MainContent />
-        <Footer />
-        <BottomNav />
-        <AiAssistant />
-        <LoginModal />
-      </div>
-    </AppProvider>
+    <ErrorBoundary>
+      <AppProvider>
+        <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 font-sans selection:bg-emerald-600 selection:text-white overflow-x-hidden">
+          <Navbar />
+          <MainContent />
+          <Footer />
+          <BottomNav />
+          <AiAssistant />
+          <LoginModal />
+        </div>
+      </AppProvider>
+    </ErrorBoundary>
   );
 }
 

@@ -23,6 +23,7 @@ import {
   FileText,
   UserPlus,
   FlaskConical,
+  Landmark,
 } from 'lucide-react';
 import {
   HowItWorksModal,
@@ -47,6 +48,7 @@ export const Navbar: React.FC = () => {
     setLanguage,
     triggerChallengeSubmission,
     openProfile,
+    activeProfileTab,
   } = useApp();
 
   const [showNotifications, setShowNotifications] = useState(false);
@@ -136,6 +138,21 @@ export const Navbar: React.FC = () => {
               {t.navStories}
             </button>
 
+            {/* Citizen: Direct Access to My Complaints / Track */}
+            {currentUser && currentUser.role === 'citizen' && (
+              <button
+                onClick={() => openProfile('my-challenges')}
+                className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 ${
+                  activeView === 'profile' && activeProfileTab === 'my-challenges'
+                    ? 'text-[#006837] bg-emerald-50 font-bold'
+                    : 'hover:text-slate-900 hover:bg-slate-100'
+                }`}
+              >
+                <FileText className="w-3.5 h-3.5 text-emerald-700" />
+                <span>My Complaints / Track</span>
+              </button>
+            )}
+
             {/* Authenticated Stakeholder Role Dashboard Access */}
             {currentUser && currentUser.role !== 'citizen' && (
               <button
@@ -144,23 +161,29 @@ export const Navbar: React.FC = () => {
                   if (portal) setActiveView(portal);
                 }}
                 className={`px-3 py-1.5 rounded-lg transition cursor-pointer flex items-center gap-1.5 font-bold ${
-                  (activeView === 'university' || activeView === 'student' || activeView === 'government' || activeView === 'industry' || activeView === 'scientist-dashboard')
+                  (activeView === 'university' || activeView === 'student' || activeView === 'government' || activeView === 'industry' || activeView === 'scientist-dashboard' || activeView === 'admin')
                     ? 'text-white bg-[#006837] shadow-2xs'
                     : 'text-[#006837] bg-emerald-50 hover:bg-emerald-100 border border-emerald-200'
                 }`}
               >
-                {currentUser.role === 'scientist' ? (
+                {currentUser.role === 'admin' || currentUser.role === 'super_admin' ? (
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                ) : (currentUser.role === 'government' || currentUser.role === 'government_employee') ? (
+                  <Landmark className="w-3.5 h-3.5" />
+                ) : currentUser.role === 'scientist' ? (
                   <FlaskConical className="w-3.5 h-3.5" />
                 ) : (
                   <GraduationCap className="w-3.5 h-3.5" />
                 )}
                 <span>
-                  {currentUser.role === 'university'
+                  {currentUser.role === 'admin' || currentUser.role === 'super_admin'
+                    ? 'Admin Portal'
+                    : currentUser.role === 'university'
                     ? t.universityRole
                     : currentUser.role === 'student'
                     ? t.studentRole
-                    : currentUser.role === 'government'
-                    ? t.governmentRole
+                    : (currentUser.role === 'government' || currentUser.role === 'government_employee')
+                    ? (currentUser.department ? `${currentUser.department} Portal` : 'Department Portal')
                     : currentUser.role === 'scientist'
                     ? 'Scientist R&D Track'
                     : t.industryRole}
@@ -354,8 +377,26 @@ export const Navbar: React.FC = () => {
                       }}
                       className="w-full text-left px-3 py-2 text-[#006837] hover:bg-emerald-50 font-bold flex items-center gap-2 transition cursor-pointer"
                     >
-                      <GraduationCap className="w-4 h-4 text-[#006837]" />
-                      <span>{currentUser.role === 'student' ? 'Innovation Portal' : currentUser.role === 'government' ? 'Government Dashboard' : 'Role Dashboard'}</span>
+                      {currentUser.role === 'admin' || currentUser.role === 'super_admin' ? (
+                        <ShieldCheck className="w-4 h-4 text-emerald-700" />
+                      ) : (currentUser.role === 'government' || currentUser.role === 'government_employee') ? (
+                        <Landmark className="w-4 h-4 text-blue-700" />
+                      ) : currentUser.role === 'scientist' ? (
+                        <FlaskConical className="w-4 h-4 text-purple-700" />
+                      ) : (
+                        <GraduationCap className="w-4 h-4 text-[#006837]" />
+                      )}
+                      <span>
+                        {currentUser.role === 'admin' || currentUser.role === 'super_admin'
+                          ? 'Admin Portal'
+                          : currentUser.role === 'student'
+                          ? 'Innovation Portal'
+                          : (currentUser.role === 'government' || currentUser.role === 'government_employee')
+                          ? (currentUser.department ? `${currentUser.department}` : 'Department Dashboard')
+                          : currentUser.role === 'scientist'
+                          ? 'Scientist Dashboard'
+                          : 'Role Dashboard'}
+                      </span>
                     </button>
                   )}
 
@@ -373,8 +414,8 @@ export const Navbar: React.FC = () => {
                         onClick={() => openProfile('my-challenges')}
                         className="w-full text-left px-3 py-2 text-slate-700 hover:bg-slate-50 font-semibold flex items-center gap-2 transition cursor-pointer"
                       >
-                        <FileText className="w-4 h-4 text-slate-400" />
-                        <span>{t.myChallenges}</span>
+                        <FileText className="w-4 h-4 text-emerald-600" />
+                        <span>My Complaints / Track Status</span>
                       </button>
 
                       <button

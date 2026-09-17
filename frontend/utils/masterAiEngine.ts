@@ -44,6 +44,26 @@ export interface MasterAIParsedResult {
   isScientistRdEligible?: boolean;
   requiredResearchExpertise?: string[];
   scientistRdRecommendation?: string;
+  // Geo-Jurisdiction & Multi-Issue Fields
+  departmentId?: string;
+  departmentName?: string;
+  zone?: string;
+  area?: string;
+  zoneId?: string;
+  areaId?: string;
+  multiIssue?: boolean;
+  secondaryTasks?: {
+    category: string;
+    subcategory: string;
+    departmentId: string;
+    departmentName: string;
+    priority: Priority;
+    title: string;
+    description: string;
+  }[];
+  confidence?: number;
+  reason?: string;
+  classificationReason?: string;
   // Completeness & Validation Flags
   isValid?: boolean;
   isComplete?: boolean;
@@ -164,6 +184,7 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   'Water & Sanitation': [
     'drinking water', 'peene ka pani', 'पानी', 'जल', 'नल', 'water supply', 'handpump', 'चापाकल', 'boring',
     'drainage', 'sewer', 'nali', 'नाली', 'toilet', 'शौचालय', 'sanitation', 'swachhata', 'contamination', 'gandagi',
+    'कचरा', 'kachra', 'कूड़ा', 'kuda', 'safai', 'सफाई',
   ],
   'Healthcare': [
     'hospital', 'aspataal', 'अस्पताल', 'clinic', 'doctor', 'डॉक्टर', 'nurse', 'medicine', 'dawai', 'दवा',
@@ -175,11 +196,12 @@ const CATEGORY_KEYWORDS: Record<string, string[]> = {
   ],
   'Energy': [
     'electricity', 'bijli', 'बिजली', 'power cut', 'transformer', 'ट्रांसफॉर्मर', 'load shedding', 'solar',
-    'सौर ऊर्जा', 'voltage', 'power outage', 'blackout', 'wire', 'तार',
+    'सौर ऊर्जा', 'voltage', 'power outage', 'blackout', 'wire', 'तार', 'street light', 'स्ट्रीट लाइट',
   ],
   'Environment': [
     'pollution', 'pradooshan', 'प्रदूषण', 'waste', 'kachra', 'कचरा', 'garbage', 'forest', 'jungle', 'जंगल',
     'deforestation', 'river', 'nadi', 'नदी', 'air quality', 'mining dust', 'plastic', 'पर्यावरण',
+    'कूड़ा', 'kuda', 'koora', 'solid waste', 'dumping', 'dump', 'dustbin', 'safai', 'सफाई',
   ],
   'Digital/Public Services': [
     'ration card', 'राशन कार्ड', 'pension', 'पेंशन', 'pragya kendra', 'प्रज्ञा केंद्र', 'csc centre',
@@ -304,6 +326,32 @@ export const validateProblemCompleteness = (
     };
   }
 
+  // 4b. Explicit Non-Civic Topic, Spam & Irrelevant Content Detection
+  const nonCivicPatterns = [
+    // Recipes / Cooking
+    /\b(bake|baking|cake|chocolate|recipe|cook|cooking|curry|biryani|pasta|pizza|ingredient|ingredients|sugar|flour|oven|dessert)\b/i,
+    // Coding / Homework / Academic problem solving
+    /\b(python|javascript|typescript|c\+\+|html|css|algorithm|write code|code snippet|solve math|solve equation|homework)\b/i,
+    // Jokes / Pure entertainment
+    /\b(tell me a joke|funny joke|comedy story|knock knock joke|riddle)\b/i,
+    // Nonsense / Surreal imagination
+    /\b(blue elephants?|dancing on the (?:moon|stars|clouds)|flying unicorns?|space aliens? party)\b/i,
+    // Financial / Crypto / Get-rich-quick spam
+    /\b(earn \d+|crypto investment|bitcoin trading|click (?:here|now)|fast cash|lottery prize|free money|casino)\b/i,
+    // Pure personal relationship / personal chat
+    /\b(how are you|who are you|what is your name|dating advice|love advice|propose to)\b/i,
+  ];
+
+  for (const pattern of nonCivicPatterns) {
+    if (pattern.test(lower)) {
+      return {
+        isValid: false,
+        isComplete: false,
+        reason: 'The submitted statement appears to be an unrelated personal inquiry, spam, or non-civic topic. Please describe an actual community, public infrastructure, or civic issue.',
+      };
+    }
+  }
+
   // 5. Civic problem indicator check
   const civicKeywords = [
     'road', 'roads', 'pothole', 'potholes', 'सड़क', 'गड्ढा', 'गड्ढे', 'पानी', 'water', 'leakage',
@@ -311,20 +359,21 @@ export const validateProblemCompleteness = (
     'clinic', 'doctor', 'medicine', 'dawai', 'दवा', 'school', 'स्कूल', 'विद्यालय', 'teacher', 'शिक्षक',
     'student', 'chhatra', 'electricity', 'bijli', 'बिजली', 'power', 'transformer', 'light', 'streetlight',
     'farmer', 'kisan', 'किसान', 'crop', 'fasal', 'pollution', 'pradooshan', 'garbage', 'kachra', 'कचरा',
+    'कूड़ा', 'kuda', 'koora', 'safai', 'सफाई', 'gandagi', 'गंदगी', 'dustbin', 'dump', 'dumping', 'waste',
     'bridge', 'pul', 'puliya', 'flood', 'barish', 'baarish', 'broken', 'damage', 'damaged', 'kharab', 'toot',
     'samasya', 'समस्या', 'problem', 'issue', 'danger', 'hazard', 'affect', 'affected', 'accident', 'overflow',
     'chahiye', 'help', 'bachhon', 'students', 'village', 'panchayat', 'block', 'ration', 'pension', 'anganwadi',
-    'drinking', 'peene', 'bimar', 'bimari', 'clean', 'dirty', 'delay', 'urgent', 'closed', 'band'
+    'drinking', 'peene', 'bimar', 'bimari', 'clean', 'dirty', 'delay', 'urgent', 'closed', 'band', 'uthaya'
   ];
 
   const hasCivicKeyword = civicKeywords.some((kw) => lower.includes(kw));
 
-  // If text does not contain civic keywords and is short, it's not a complete problem statement
-  if (!hasCivicKeyword && trimmed.length < 35) {
+  // If text does not contain civic keywords, it's not a valid civic complaint
+  if (!hasCivicKeyword) {
     return {
       isValid: false,
       isComplete: false,
-      reason: 'Please describe the specific civic, infrastructure, or community issue (e.g. damaged road, water supply, power cut, school facility, healthcare access).',
+      reason: 'Please describe a specific civic, municipal, or community infrastructure challenge (e.g. damaged roads, drinking water scarcity, uncollected garbage, power cuts, or health facilities).',
     };
   }
 
@@ -390,9 +439,30 @@ export const parseComplaintText = (
     };
   }
 
-  // 1. Detect District and Locality
+  // 1. Detect District, Zone and Locality / Sector
   let detectedDistrict = defaultDistrict || currentUser?.district || '';
   let detectedVillage = '';
+  let detectedZone = '';
+  let detectedArea = '';
+
+  // Sector regex (e.g. Sector 62, Sector 18, Sector 63)
+  const sectorMatch = text.match(/(?:sector|sec|सेक्टर)\s*[-:]?\s*([0-9]{1,3}[A-Za-z]?)/i);
+  if (sectorMatch && sectorMatch[1]) {
+    detectedArea = `Sector ${sectorMatch[1]}`;
+    detectedVillage = detectedArea;
+  }
+
+  // Common civic zones/cities check
+  if (lower.includes('noida') || lower.includes('नोएडा')) {
+    detectedZone = 'Noida';
+    if (!detectedDistrict || detectedDistrict === notProvidedStr) detectedDistrict = 'Noida';
+  } else if (lower.includes('ranchi') || lower.includes('राँची')) {
+    detectedZone = 'Ranchi';
+    if (!detectedDistrict || detectedDistrict === notProvidedStr) detectedDistrict = 'Ranchi';
+  } else if (lower.includes('dhanbad') || lower.includes('धनबाद')) {
+    detectedZone = 'Dhanbad';
+    if (!detectedDistrict || detectedDistrict === notProvidedStr) detectedDistrict = 'Dhanbad';
+  }
 
   for (const [dist, landmarks] of Object.entries(DISTRICT_LANDMARKS)) {
     for (const lm of landmarks) {
@@ -400,6 +470,7 @@ export const parseComplaintText = (
         detectedDistrict = dist;
         if (lm.toLowerCase() !== dist.toLowerCase()) {
           detectedVillage = lm.charAt(0).toUpperCase() + lm.slice(1);
+          detectedArea = detectedVillage;
         }
         break;
       }
@@ -415,6 +486,7 @@ export const parseComplaintText = (
     const stopWords = ['me', 'mein', 'ka', 'ke', 'ki', 'se', 'par', 'mai', 'में', 'का', 'के', 'की', 'से', 'पर', 'ko', 'wale', 'wali', 'area', 'central'];
     if (villageMatch && villageMatch[1] && !stopWords.includes(villageMatch[1].toLowerCase())) {
       detectedVillage = villageMatch[1].charAt(0).toUpperCase() + villageMatch[1].slice(1);
+      detectedArea = detectedVillage;
     } else {
       detectedVillage = notProvidedStr;
     }
@@ -1039,10 +1111,170 @@ export const parseComplaintText = (
     }
   }
 
+  // Department ID & Name Assignment
+  let departmentId = 'MUNICIPAL';
+  let departmentName = 'Municipal Corporation';
+
+  const isStreetlightIssue =
+    lower.includes('street light') ||
+    lower.includes('streetlight') ||
+    lower.includes('स्ट्रीट लाइट') ||
+    lower.includes('light band') ||
+    lower.includes('gali me light') ||
+    lower.includes('gali mein light') ||
+    lower.includes('andhera');
+
+  const isWaterSupplyIssue =
+    lower.includes('pani nahi aa raha') ||
+    lower.includes('water supply') ||
+    lower.includes('drinking water') ||
+    lower.includes('peene ka pani') ||
+    lower.includes('handpump') ||
+    lower.includes('chaapakal') ||
+    lower.includes('boring');
+
+  const isDrainageIssue =
+    lower.includes('nali bhar gayi') ||
+    lower.includes('nali block') ||
+    lower.includes('sewer') ||
+    lower.includes('waterlogging') ||
+    lower.includes('jalbharav') ||
+    lower.includes('drainage');
+
+  const isGarbageIssue =
+    lower.includes('kachra') ||
+    lower.includes('koora') ||
+    lower.includes('garbage') ||
+    lower.includes('safai nahi') ||
+    lower.includes('dustbin') ||
+    lower.includes('dumping');
+
+  const isRoadIssue =
+    isPothole ||
+    lower.includes('road toot') ||
+    lower.includes('toota road') ||
+    lower.includes('sadak toot') ||
+    lower.includes('sadak kharab') ||
+    lower.includes('road kharab') ||
+    lower.includes('flyover') ||
+    lower.includes('bridge') ||
+    bestCategory === 'Roads & Transport';
+
+  // Primary department mapping
+  if (isRoadIssue) {
+    departmentId = 'PWD';
+    departmentName = 'Public Works Department (PWD)';
+  } else if (isWaterSupplyIssue) {
+    departmentId = 'WATER_SUPPLY';
+    departmentName = 'Water Supply Department';
+  } else if (isDrainageIssue) {
+    departmentId = 'DRAINAGE_SEWERAGE';
+    departmentName = 'Drainage & Sewerage Department';
+  } else if (isStreetlightIssue || bestCategory === 'Energy') {
+    departmentId = 'ELECTRICAL_STREET_LIGHTING';
+    departmentName = 'Electrical & Street Lighting';
+  } else if (isGarbageIssue) {
+    departmentId = 'SANITATION_WASTE';
+    departmentName = 'Sanitation & Waste Management';
+  } else if (bestCategory === 'Healthcare') {
+    departmentId = 'HEALTH';
+    departmentName = 'Health & Family Welfare';
+  } else if (bestCategory === 'Education') {
+    departmentId = 'EDUCATION';
+    departmentName = 'Education & Public Schools Department';
+  } else if (bestCategory === 'Environment') {
+    departmentId = 'ENVIRONMENT';
+    departmentName = 'Environment & Pollution Control';
+  }
+
+  // Multi-Issue & Secondary Task Detection
+  let multiIssue = false;
+  const secondaryTasks: {
+    category: string;
+    subcategory: string;
+    departmentId: string;
+    departmentName: string;
+    priority: Priority;
+    title: string;
+    description: string;
+  }[] = [];
+
+  if (departmentId === 'PWD' && isStreetlightIssue) {
+    multiIssue = true;
+    secondaryTasks.push({
+      category: 'Street Lighting',
+      subcategory: 'Street Light Fault',
+      departmentId: 'ELECTRICAL_STREET_LIGHTING',
+      departmentName: 'Electrical & Street Lighting',
+      priority: 'High',
+      title: loc('Street Light Repair Near Road Site', 'सड़क स्थल के समीप स्ट्रीट लाइट मरम्मत', 'Street light repair near road site'),
+      description: loc(
+        'Non-functional or damaged street lighting reported in the proximity of road distress.',
+        'सड़क पर गड्ढे अथवा समस्या स्थल के पास स्ट्रीट लाइट बंद अथवा क्षतिग्रस्त होने की सूचना।',
+        'Distress location ke pass street light band/faulty hone ki secondary problem.'
+      ),
+    });
+  } else if (departmentId === 'PWD' && isDrainageIssue) {
+    multiIssue = true;
+    secondaryTasks.push({
+      category: 'Drainage & Waterlogging',
+      subcategory: 'Side Drain Blockage',
+      departmentId: 'DRAINAGE_SEWERAGE',
+      departmentName: 'Drainage & Sewerage Department',
+      priority: 'High',
+      title: loc('Side Drain Clearance & Desilting', 'सड़क किनारे नाली की सफाई एवं गाद निकासी', 'Side drain clearance aur desilting'),
+      description: loc(
+        'Clogged drainage culvert causing water runoff accumulation on the roadway.',
+        'नाली अवरुद्ध होने के कारण सड़क पर जलजमाव की समस्या।',
+        'Side drain blockage ke karan road par waterlogging hone ki samasya.'
+      ),
+    });
+  } else if (departmentId === 'WATER_SUPPLY' && isDrainageIssue) {
+    multiIssue = true;
+    secondaryTasks.push({
+      category: 'Drainage & Waterlogging',
+      subcategory: 'Sewer / Drain Overflow',
+      departmentId: 'DRAINAGE_SEWERAGE',
+      departmentName: 'Drainage & Sewerage Department',
+      priority: 'High',
+      title: loc('Sewer & Drainage De-clogging', 'सीवर एवं नाली सफाई कार्य', 'Sewer aur drainage de-clogging'),
+      description: loc(
+        'Overflowing or blocked drainage requiring desilting and civil sanitation action.',
+        'नाली अथवा सीवर चोक होने के कारण जल निकासी की समस्या।',
+        'Drainage overflow aur block hone ki samasya.'
+      ),
+    });
+  }
+
+  // Confidence Calculation
+  let confidence = 0.85;
+  if (detectedArea && (isPothole || isStreetlightIssue || isWaterSupplyIssue || isDrainageIssue)) {
+    confidence = 0.94;
+  } else if (isPothole || isStreetlightIssue || isWaterSupplyIssue || isDrainageIssue) {
+    confidence = 0.88;
+  } else if (maxScore >= 3) {
+    confidence = 0.78;
+  } else {
+    confidence = 0.65;
+  }
+
+  const reason = `Identified as ${subcategory || bestCategory} requiring ${departmentName} field response in ${detectedArea || detectedVillage || detectedDistrict || 'local jurisdiction'}.`;
+
   return {
     isComplaint: true,
     category: bestCategory,
     subcategory,
+    departmentId,
+    departmentName,
+    zone: detectedZone || undefined,
+    area: detectedArea || detectedVillage || undefined,
+    zoneId: detectedZone || undefined,
+    areaId: detectedArea || detectedVillage || undefined,
+    multiIssue,
+    secondaryTasks: secondaryTasks.length > 0 ? secondaryTasks : undefined,
+    confidence,
+    reason,
+    classificationReason: reason,
     problem_summary: summary,
     severity: priority,
     domain,
@@ -1152,7 +1384,8 @@ export const createProblemFromAnalysis = (
     severity: analysis.priority,
     relevantDomain: analysis.domain,
     requiredExpertise: analysis.required_expertise,
-    assignedUniversity: hasUniMatch ? analysis.matchedUniversity!.universityName : '',
+    assignedUniversity: undefined, // University participation is strictly voluntary and opt-in
+    suggestedUniversity: hasUniMatch ? analysis.matchedUniversity!.universityName : undefined,
     assignedTeam: '',
     assignedIndustryPartner: '',
     progress: 0,

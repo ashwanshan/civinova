@@ -11,6 +11,13 @@ import {
   PerformanceLedgerEntry,
   PerformanceTier,
   GovernmentHierarchyLevel,
+  ComplaintCluster,
+  IdeaAiAssessment,
+  IdeaProblemMatch,
+  Department,
+  AuditLog,
+  GeoCameraMedia,
+  ComplaintTask,
 } from '../types';
 
 function getApiBaseUrl(): string {
@@ -136,7 +143,12 @@ export class ApiClient {
     academicLevel?: string;
     organization?: string;
     department?: string;
+    departmentId?: string;
     designation?: string;
+    employeeId?: string;
+    qualification?: string;
+    specialization?: string;
+    experience?: string;
     course?: string;
     branch?: string;
     profilePhotoUrl?: string;
@@ -151,7 +163,7 @@ export class ApiClient {
     googleScholarUrl?: string;
     researchExperience?: string;
     supportingDocumentUrl?: string;
-  }): Promise<{ user: UserProfile; token: string; message: string }> {
+  }): Promise<{ user: UserProfile; token?: string; message: string; isPendingApproval?: boolean }> {
     const res = await fetch(`${API_BASE}/auth/register`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -842,6 +854,8 @@ export class ApiClient {
       evidence?: string[];
       notes?: string;
       actor?: string;
+      assignedDepartment?: string;
+      assignedAuthority?: string;
     }
   ): Promise<Problem> {
     const res = await fetch(`${API_BASE}/challenges/${encodeURIComponent(id)}/authority-status`, {
@@ -936,13 +950,84 @@ export class ApiClient {
     return await res.json();
   }
 
-  static async getAdminStats(): Promise<any> {
-    const res = await fetch(`${API_BASE}/stats`, {
+  static async resolveComplaint(
+    id: string,
+    payload: {
+      photoUrl?: string;
+      resolutionPhotos?: string[];
+      notes: string;
+      location?: string;
+      coordinates?: { lat: number; lng: number };
+      timestamp?: string;
+    }
+  ): Promise<{ success: boolean; challenge: Problem; message: string }> {
+    const res = await fetch(`${API_BASE}/challenges/${encodeURIComponent(id)}/resolve`, {
+      method: 'POST',
       headers: this.getHeaders(),
+      body: JSON.stringify(payload),
     });
-    if (!res.ok) throw new Error('Failed to fetch stats');
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.message || errData.error || `Failed to submit resolution for ${id}`);
+    }
     return await res.json();
   }
+
+  static async verifyComplaintResolution(
+    id: string,
+    action: 'CONFIRM' | 'REOPEN',
+    feedback?: string
+  ): Promise<{ success: boolean; challenge: Problem; reopened: boolean; message: string }> {
+    const res = await fetch(`${API_BASE}/challenges/${encodeURIComponent(id)}/verify-resolution`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ action, feedback }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.message || errData.error || `Failed to verify resolution for ${id}`);
+    }
+    return await res.json();
+  }
+
+  static async escalateComplaint(
+    id: string,
+    reason: string,
+    notes?: string
+  ): Promise<{ success: boolean; challenge: Problem; message: string }> {
+    const res = await fetch(`${API_BASE}/challenges/${encodeURIComponent(id)}/escalate`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ reason, notes }),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.message || errData.error || `Failed to escalate complaint ${id}`);
+    }
+    return await res.json();
+  }
+
+  static async getRecurringStatus(
+    id: string
+  ): Promise<{
+    challengeId: string;
+    isRecurring: boolean;
+    recurringCount: number;
+    collaborationCandidate: boolean;
+    collaborationReason?: string;
+    department: string;
+    area: string;
+  }> {
+    const res = await fetch(`${API_BASE}/challenges/${encodeURIComponent(id)}/recurring-status`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({}));
+      throw new Error(errData.message || errData.error || `Failed to fetch recurring status for ${id}`);
+    }
+    return await res.json();
+  }
+
 
   static async getNotifications(): Promise<Notification[]> {
     try {
@@ -1041,6 +1126,585 @@ export class ApiClient {
     }
     return await res.json();
   }
+
+  // ==========================================
+  // AI/GIS COMPLAINT CLUSTERING & WORK ORDERS (FEATURES 1, 2, 3)
+  // ==========================================
+
+  static async getClusters(filters?: {
+    district?: string;
+    category?: string;
+    status?: string;
+  }): Promise<ComplaintCluster[]> {
+    const params = new URLSearchParams();
+    if (filters?.district) params.append('district', filters.district);
+    if (filters?.category) params.append('category', filters.category);
+    if (filters?.status) params.append('status', filters.status);
+
+    const qs = params.toString();
+    const url = `${API_BASE}/clusters${qs ? `?${qs}` : ''}`;
+    const res = await fetch(url, { headers: this.getHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch clusters');
+    }
+    return await res.json();
+  }
+
+  static async getClusterById(id: string): Promise<ComplaintCluster & { memberComplaints?: Problem[] }> {
+    const res = await fetch(`${API_BASE}/clusters/${encodeURIComponent(id)}`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch cluster details');
+    }
+    return await res.json();
+  }
+
+  static async triggerClusteringSweep(radiusMeters?: number): Promise<{
+    message: string;
+    clustersCreatedOrUpdated: number;
+    clusters: ComplaintCluster[];
+  }> {
+    const res = await fetch(`${API_BASE}/clusters/generate`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ radiusMeters }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to trigger clustering sweep');
+    }
+    return await res.json();
+  }
+
+  static async verifyCluster(id: string, notes?: string): Promise<{
+    message: string;
+    cluster: ComplaintCluster;
+  }> {
+    const res = await fetch(`${API_BASE}/clusters/${encodeURIComponent(id)}/verify`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ notes }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to verify cluster');
+    }
+    return await res.json();
+  }
+
+  static async rejectCluster(id: string, reason?: string): Promise<{
+    message: string;
+    cluster: ComplaintCluster;
+  }> {
+    const res = await fetch(`${API_BASE}/clusters/${encodeURIComponent(id)}/reject`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to reject cluster');
+    }
+    return await res.json();
+  }
+
+  static async assignClusterWorkOrder(
+    id: string,
+    data: {
+      assignedTeam?: string;
+      assignedWorkerId?: string;
+      assignedWorkerName?: string;
+      workOrderNotes?: string;
+    }
+  ): Promise<{
+    message: string;
+    cluster: ComplaintCluster;
+  }> {
+    const res = await fetch(`${API_BASE}/clusters/${encodeURIComponent(id)}/assign`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to assign cluster work order');
+    }
+    return await res.json();
+  }
+
+  static async promoteClusterToChallenge(id: string): Promise<{
+    message: string;
+    cluster: ComplaintCluster;
+  }> {
+    const res = await fetch(`${API_BASE}/clusters/${encodeURIComponent(id)}/promote-challenge`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to promote cluster');
+    }
+    return await res.json();
+  }
+
+  static async getNearbyRelatedComplaints(id: string, radius?: number): Promise<{
+    complaintId: string;
+    radiusMeters: number;
+    totalNearby: number;
+    matches: Array<{
+      complaint: Problem;
+      distanceMeters: number;
+      similarityScore: number;
+      isSameProblem: boolean;
+      reasons: string[];
+    }>;
+  }> {
+    const url = `${API_BASE}/challenges/${encodeURIComponent(id)}/nearby-related${radius ? `?radius=${radius}` : ''}`;
+    const res = await fetch(url, { headers: this.getHeaders() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch nearby related complaints');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // AI IDEA ASSESSMENT & PROBLEM MATCHING (FEATURES 4, 5, 6, 7)
+  // ==========================================
+
+  static async assessInnovation(id: string): Promise<{
+    assessment: IdeaAiAssessment;
+    matchesCount: number;
+    matches: IdeaProblemMatch[];
+  }> {
+    const res = await fetch(`${API_BASE}/innovations/${encodeURIComponent(id)}/assess`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to assess innovation');
+    }
+    return await res.json();
+  }
+
+  static async getInnovationAssessment(id: string): Promise<IdeaAiAssessment> {
+    const res = await fetch(`${API_BASE}/innovations/${encodeURIComponent(id)}/assessment`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch innovation assessment');
+    }
+    return await res.json();
+  }
+
+  static async getInnovationMatches(id: string): Promise<IdeaProblemMatch[]> {
+    const res = await fetch(`${API_BASE}/innovations/${encodeURIComponent(id)}/matches`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch problem matches');
+    }
+    return await res.json();
+  }
+
+  static async getProblemIdeaMatches(id: string): Promise<IdeaProblemMatch[]> {
+    const res = await fetch(`${API_BASE}/challenges/${encodeURIComponent(id)}/idea-matches`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch idea matches for problem');
+    }
+    return await res.json();
+  }
+
+  static async getPromotedChallenges(): Promise<Problem[]> {
+    const res = await fetch(`${API_BASE}/challenges/promoted-challenges`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch promoted challenges');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // DEPARTMENT MANAGEMENT CLIENT
+  // ==========================================
+  static async getDepartments(): Promise<Department[]> {
+    const res = await fetch(`${API_BASE}/departments`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch departments');
+    }
+    return await res.json();
+  }
+
+  static async getDepartmentById(id: string): Promise<Department> {
+    const res = await fetch(`${API_BASE}/departments/${encodeURIComponent(id)}`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch department');
+    }
+    return await res.json();
+  }
+
+  static async createDepartment(data: Partial<Department>): Promise<Department> {
+    const res = await fetch(`${API_BASE}/admin/departments`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to create department');
+    }
+    return await res.json();
+  }
+
+  static async updateDepartment(id: string, data: Partial<Department>): Promise<Department> {
+    const res = await fetch(`${API_BASE}/admin/departments/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      headers: this.getHeaders(),
+      body: JSON.stringify(data),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to update department');
+    }
+    return await res.json();
+  }
+
+  static async toggleDepartmentStatus(id: string, _isActive?: boolean): Promise<Department> {
+    const res = await fetch(`${API_BASE}/admin/departments/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to toggle department status');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // ADMIN DASHBOARD & USER APPROVALS CLIENT
+  // ==========================================
+  static async getAdminStats(): Promise<{
+    totalCitizens: number;
+    totalGovernmentEmployees: number;
+    pendingGovernmentApprovals: number;
+    totalScientists: number;
+    pendingScientistApprovals: number;
+    totalComplaints: number;
+    pendingComplaints: number;
+    inProgressComplaints: number;
+    resolvedComplaints: number;
+    criticalComplaints: number;
+    departmentsCount: number;
+    departmentWorkload: { department: string; count: number }[];
+    statusDistribution: { status: string; count: number }[];
+  }> {
+    const res = await fetch(`${API_BASE}/admin/stats`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch admin stats');
+    }
+    return await res.json();
+  }
+
+  static async getAdminUsers(filters?: {
+    role?: string;
+    status?: string;
+    approvalStatus?: string;
+    department?: string;
+    search?: string;
+  }): Promise<UserProfile[]> {
+    const params = new URLSearchParams();
+    if (filters?.role) params.set('role', filters.role);
+    if (filters?.status) params.set('status', filters.status);
+    if (filters?.approvalStatus) params.set('approvalStatus', filters.approvalStatus);
+    if (filters?.department) params.set('department', filters.department);
+    if (filters?.search) params.set('search', filters.search);
+
+    const qs = params.toString();
+    const res = await fetch(`${API_BASE}/admin/users${qs ? `?${qs}` : ''}`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch users');
+    }
+    return await res.json();
+  }
+
+  static async approveUser(
+    userId: string,
+    jurisdictionConfig?: {
+      departmentId?: string;
+      department?: string;
+      zoneId?: string;
+      areaId?: string;
+      jurisdiction?: string[];
+    }
+  ): Promise<{ success: boolean; user: UserProfile; message: string }> {
+    const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(userId)}/approve`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: jurisdictionConfig ? JSON.stringify(jurisdictionConfig) : undefined,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to approve user');
+    }
+    return await res.json();
+  }
+
+  static async updateUserJurisdiction(
+    userId: string,
+    jurisdictionConfig: {
+      departmentId?: string;
+      department?: string;
+      zoneId?: string;
+      areaId?: string;
+      jurisdiction?: string[];
+    }
+  ): Promise<{ success: boolean; user: UserProfile; message: string }> {
+    const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(userId)}/jurisdiction`, {
+      method: 'PUT',
+      headers: this.getHeaders(),
+      body: JSON.stringify(jurisdictionConfig),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to update user jurisdiction');
+    }
+    return await res.json();
+  }
+
+  static async getComplaintTasks(complaintId: string): Promise<ComplaintTask[]> {
+    const res = await fetch(`${API_BASE}/complaints/${encodeURIComponent(complaintId)}/tasks`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      return [];
+    }
+    return await res.json();
+  }
+
+  static async updateComplaintTaskStatus(
+    taskId: string,
+    status: string,
+    resolutionNotes?: string
+  ): Promise<{ success: boolean; task: ComplaintTask }> {
+    const res = await fetch(`${API_BASE}/complaints/tasks/${encodeURIComponent(taskId)}/status`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ status, resolutionNotes }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to update complaint task status');
+    }
+    return await res.json();
+  }
+
+  static async getDepartmentQueue(): Promise<Problem[]> {
+    const res = await fetch(`${API_BASE}/government/department-queue`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch department queue');
+    }
+    return await res.json();
+  }
+
+  static async rejectUser(userId: string, reason?: string): Promise<{ success: boolean; user: UserProfile; message: string }> {
+    const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(userId)}/reject`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to reject user');
+    }
+    return await res.json();
+  }
+
+  static async toggleUserStatus(userId: string, _status?: any): Promise<UserProfile> {
+    const res = await fetch(`${API_BASE}/admin/users/${encodeURIComponent(userId)}/status`, {
+      method: 'PATCH',
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to toggle user status');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // ADMIN COMPLAINTS OVERSIGHT CLIENT
+  // ==========================================
+  static async getAdminComplaints(filters?: {
+    department?: string;
+    status?: string;
+    priority?: string;
+    category?: string;
+    search?: string;
+  }): Promise<Problem[]> {
+    const params = new URLSearchParams();
+    if (filters?.department) params.set('department', filters.department);
+    if (filters?.status) params.set('status', filters.status);
+    if (filters?.priority) params.set('priority', filters.priority);
+    if (filters?.category) params.set('category', filters.category);
+    if (filters?.search) params.set('search', filters.search);
+
+    const qs = params.toString();
+    const res = await fetch(`${API_BASE}/admin/complaints${qs ? `?${qs}` : ''}`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch admin complaints');
+    }
+    return await res.json();
+  }
+
+  static async reassignComplaint(
+    complaintId: string,
+    departmentOrData: string | {
+      departmentName?: string;
+      departmentId?: string;
+      assignedEmployeeId?: string;
+      reason?: string;
+    },
+    notes?: string
+  ): Promise<Problem> {
+    const payload = typeof departmentOrData === 'string'
+      ? { departmentId: departmentOrData, departmentName: departmentOrData, reason: notes }
+      : departmentOrData;
+
+    const res = await fetch(`${API_BASE}/admin/complaints/${encodeURIComponent(complaintId)}/reassign`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to reassign complaint');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // GOVERNMENT EMPLOYEE COMPLAINTS
+  // ==========================================
+  static async getGovernmentComplaints(): Promise<Problem[]> {
+    const res = await fetch(`${API_BASE}/government/my-complaints`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch government complaints');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // GEO-TAGGED CAMERA CLIENT
+  // ==========================================
+  static async uploadGeoCameraMedia(data: {
+    complaintId?: string;
+    image?: string;
+    imageData?: string;
+    watermarkedData?: string;
+    latitude: number;
+    longitude: number;
+    accuracy?: number;
+    address?: string;
+    capturedAt?: string;
+    cameraSource?: string;
+    deviceInfo?: any;
+    metadata?: any;
+  }): Promise<GeoCameraMedia> {
+    const payload = {
+      ...data,
+      image: data.image || data.watermarkedData || data.imageData || '',
+    };
+    const res = await fetch(`${API_BASE}/geo-camera/upload`, {
+      method: 'POST',
+      headers: this.getHeaders(),
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to upload geo-tagged photo');
+    }
+    return await res.json();
+  }
+
+  static async getComplaintGeoMedia(complaintId: string): Promise<GeoCameraMedia[]> {
+    const res = await fetch(`${API_BASE}/complaints/${encodeURIComponent(complaintId)}/geo-media`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch geo media');
+    }
+    return await res.json();
+  }
+
+  static async getAdminGeoRecords(): Promise<GeoCameraMedia[]> {
+    const res = await fetch(`${API_BASE}/admin/geo-records`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch geo records');
+    }
+    return await res.json();
+  }
+
+  // ==========================================
+  // AUDIT LOGS CLIENT
+  // ==========================================
+  static async getAdminAuditLogs(filters?: { action?: string; userId?: string; limit?: number }): Promise<AuditLog[]> {
+    const params = new URLSearchParams();
+    if (filters?.action) params.set('action', filters.action);
+    if (filters?.userId) params.set('userId', filters.userId);
+    if (filters?.limit) params.set('limit', String(filters.limit));
+
+    const qs = params.toString();
+    const res = await fetch(`${API_BASE}/admin/audit-logs${qs ? `?${qs}` : ''}`, {
+      headers: this.getHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.message || err.error || 'Failed to fetch audit logs');
+    }
+    return await res.json();
+  }
+
+  // Aliases for component convenience
+  static getAllGeoRecords = (filters?: any) => ApiClient.getAdminGeoRecords();
+  static getAuditLogs = (filters?: { action?: string; userId?: string; limit?: number }) => ApiClient.getAdminAuditLogs(filters);
+  static uploadGeoEvidence = (data: Parameters<typeof ApiClient.uploadGeoCameraMedia>[0]) => ApiClient.uploadGeoCameraMedia(data);
 }
 
 export const apiClient = ApiClient;

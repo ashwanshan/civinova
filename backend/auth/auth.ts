@@ -73,6 +73,22 @@ export interface AuthUser {
   promotionRecommendation?: PromotionRecommendationStatus;
   promotionRecommendationNotes?: string;
   lastEvaluatedAt?: string;
+  // Government Employee, Scientist & Admin Approval Fields
+  approvalStatus?: 'PENDING_APPROVAL' | 'APPROVED' | 'REJECTED';
+  accountStatus?: 'active' | 'pending' | 'deactivated';
+  departmentId?: string;
+  employeeId?: string;
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectionReason?: string;
+  qualification?: string;
+  specialization?: string;
+  experience?: string;
+  // Geo-Jurisdiction & Workload Fields
+  zoneId?: string;
+  areaId?: string;
+  jurisdiction?: string[];
+  activeComplaintWorkload?: number;
 }
 
 export interface AuthenticatedRequest extends Request {
@@ -165,10 +181,10 @@ export function verifyToken(token: string): AuthUser | null {
       website: payload.website,
       companyDescription: payload.companyDescription,
       areasOfExpertise: payload.areasOfExpertise,
-      hierarchyLevel: payload.hierarchyLevel || (payload.role === 'government' ? 'state' : undefined),
+      hierarchyLevel: payload.hierarchyLevel || (payload.role === 'government' || payload.role === 'government_employee' ? 'state' : undefined),
       subdivision: payload.subdivision,
       block: payload.block,
-      jurisdictionScope: payload.jurisdictionScope || (payload.role === 'government' ? 'state' : undefined),
+      jurisdictionScope: payload.jurisdictionScope || (payload.role === 'government' || payload.role === 'government_employee' ? 'state' : undefined),
       scientistVerificationStatus: payload.scientistVerificationStatus,
       researchField: payload.researchField,
       orcidId: payload.orcidId,
@@ -176,6 +192,19 @@ export function verifyToken(token: string): AuthUser | null {
       researchExperience: payload.researchExperience,
       supportingDocumentUrl: payload.supportingDocumentUrl,
       institution: payload.institution || payload.organization,
+      approvalStatus: payload.approvalStatus || (payload.role === 'citizen' || payload.role === 'student' || payload.role === 'university' || payload.role === 'industry' || payload.role === 'admin' || payload.role === 'super_admin' ? 'APPROVED' : undefined),
+      accountStatus: payload.accountStatus || 'active',
+      departmentId: payload.departmentId,
+      employeeId: payload.employeeId,
+      approvedBy: payload.approvedBy,
+      approvedAt: payload.approvedAt,
+      rejectionReason: payload.rejectionReason,
+      qualification: payload.qualification,
+      specialization: payload.specialization,
+      experience: payload.experience,
+      zoneId: payload.zoneId,
+      areaId: payload.areaId,
+      jurisdiction: Array.isArray(payload.jurisdiction) ? payload.jurisdiction : undefined,
     };
   } catch (err) {
     return null;
@@ -240,8 +269,18 @@ export function requireRole(...allowedRoles: UserRole[]) {
       return;
     }
 
-    // Government / Platform Admins have super-user management rights
-    if (req.user.role === 'government' || allowedRoles.includes(req.user.role)) {
+    // Platform Super Admins have unrestricted administrative access
+    if (req.user.role === 'admin' || req.user.role === 'super_admin') {
+      next();
+      return;
+    }
+
+    // Match requested roles, with government_employee interchangeable with government
+    const userRole = req.user.role;
+    const isGovMatch = (userRole === 'government' || userRole === 'government_employee') &&
+      (allowedRoles.includes('government') || allowedRoles.includes('government_employee'));
+
+    if (isGovMatch || allowedRoles.includes(userRole)) {
       next();
       return;
     }
@@ -251,6 +290,86 @@ export function requireRole(...allowedRoles: UserRole[]) {
       message: `Access denied. Action requires one of the following roles: [${allowedRoles.join(', ')}]. Your authenticated role is: ${req.user.role}.`,
     });
   };
+}
+
+// 4.1 Strict Admin-Only Middleware
+export function requireAdmin(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!req.user) {
+    res.status(401).json({
+      error: 'Unauthorized',
+      message: 'Authentication token required. Please log in as an administrator.',
+    });
+    return;
+  }
+
+  if (req.user.role !== 'admin' && req.user.role !== 'super_admin') {
+    res.status(403).json({
+      error: 'Forbidden',
+      message: 'Access denied. Administrative credentials required for this operation.',
+    });
+    return;
+  }
+
+  next();
+}
+
+// 4.2 Account Approval Status Guard
+export function requireApproved(
+  req: AuthenticatedRequest,
+  res: Response,
+  next: NextFunction
+): void {
+  if (!req.user) {
+    res.status(401).json({
+      error: 'Unauthorized',
+      message: 'Authentication required.',
+    });
+    return;
+  }
+
+  // Admins bypass approval check
+  if (req.user.role === 'admin' || req.user.role === 'super_admin') {
+    next();
+    return;
+  }
+
+  // Check account active state
+  if (req.user.accountStatus === 'deactivated') {
+    res.status(403).json({
+      error: 'Account Deactivated',
+      message: 'Your account has been deactivated by the administrator. Please contact support.',
+    });
+    return;
+  }
+
+  // Check approval status for government employees and scientists
+  if (req.user.role === 'government_employee' || req.user.role === 'government' || req.user.role === 'scientist') {
+    if (req.user.approvalStatus === 'PENDING_APPROVAL' || req.user.accountStatus === 'pending') {
+      res.status(403).json({
+        error: 'Pending Approval',
+        approvalStatus: 'PENDING_APPROVAL',
+        message: 'Your account is pending administrator approval. You will receive dashboard access once approved.',
+      });
+      return;
+    }
+
+    if (req.user.approvalStatus === 'REJECTED') {
+      res.status(403).json({
+        error: 'Registration Rejected',
+        approvalStatus: 'REJECTED',
+        message: req.user.rejectionReason
+          ? `Your account registration has been rejected: ${req.user.rejectionReason}. Please contact the administrator.`
+          : 'Your account registration has been rejected. Please contact the administrator.',
+      });
+      return;
+    }
+  }
+
+  next();
 }
 
 // 5. Verified Scientist Authorization Middleware (Strict Server-Side Enforcement)
@@ -340,17 +459,81 @@ export function checkGovernmentJurisdiction(
     escalationLevel?: number;
   }
 ): { allowed: boolean; reason?: string } {
+  // Super Admins have universal oversight across all departments and jurisdictions
+  if (user.role === 'admin' || user.role === 'super_admin') {
+    return { allowed: true };
+  }
+
   // Non-government users cannot perform government administrative actions
-  if (user.role !== 'government') {
+  if (user.role !== 'government' && user.role !== 'government_employee') {
     return {
       allowed: false,
       reason: `User role '${user.role}' is not authorized to perform government administrative operations.`,
     };
   }
 
+  // 1. Strict Department Isolation Check
+  const normUserDept = (user.departmentId || user.department || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const normChallengeDept = (challenge.assignedDepartment || challenge.authorityDepartment || (challenge as any).departmentId || challenge.category || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (normUserDept && normChallengeDept) {
+    const isPwdDept = (normUserDept.includes('pwd') || normUserDept.includes('road')) && (normChallengeDept.includes('pwd') || normChallengeDept.includes('road'));
+    const isWaterDept = normUserDept.includes('water') && normChallengeDept.includes('water');
+    const isElecDept = (normUserDept.includes('elect') || normUserDept.includes('light')) && (normChallengeDept.includes('elect') || normChallengeDept.includes('light'));
+    const isDrainageDept = (normUserDept.includes('drain') || normUserDept.includes('sewer')) && (normChallengeDept.includes('drain') || normChallengeDept.includes('sewer'));
+    const isSanitationDept = (normUserDept.includes('waste') || normUserDept.includes('sanitat') || normUserDept.includes('clean')) && (normChallengeDept.includes('waste') || normChallengeDept.includes('sanitat') || normChallengeDept.includes('clean'));
+
+    const isMunicipalUrban = (normUserDept.includes('municipal') || normUserDept.includes('urban')) &&
+      (normChallengeDept.includes('municipal') || normChallengeDept.includes('urban') || normChallengeDept.includes('pwd') || normChallengeDept.includes('road') || normChallengeDept.includes('drain') || normChallengeDept.includes('waste'));
+
+    const deptMatches = normUserDept === normChallengeDept ||
+      normUserDept.includes(normChallengeDept) ||
+      normChallengeDept.includes(normUserDept) ||
+      isPwdDept || isWaterDept || isElecDept || isDrainageDept || isSanitationDept || isMunicipalUrban;
+
+    if (!deptMatches) {
+      if (!normUserDept.includes('administration') && !normUserDept.includes('general') && !normUserDept.includes('panchayat')) {
+        return {
+          allowed: false,
+          reason: `Departmental mismatch: Officer belongs to '${user.departmentId || user.department}', but complaint is assigned to '${challenge.assignedDepartment || (challenge as any).departmentId || challenge.category}'.`,
+        };
+      }
+    }
+  }
+
+  // 2. Strict Geo-Jurisdiction Boundaries Check (for local officers or officers with jurisdiction)
+  const isDirectlyAssigned = (challenge as any).assignedEmployeeId === user.id;
+  if (!isDirectlyAssigned && (user.role === 'government_employee' || (Array.isArray(user.jurisdiction) && user.jurisdiction.length > 0) || user.areaId)) {
+    const areas = Array.isArray(user.jurisdiction) ? user.jurisdiction.map((a: string) => a.toLowerCase().trim()) : [];
+    const challengeArea = ((challenge as any).areaId || challenge.village || (challenge as any).assignedArea || '').toLowerCase().trim();
+    const challengeZone = ((challenge as any).zoneId || '').toLowerCase().trim();
+    const userArea = (user.areaId || '').toLowerCase().trim();
+    const userZone = (user.zoneId || '').toLowerCase().trim();
+
+    let areaMatched = false;
+    if (areas.length > 0 && challengeArea) {
+      areaMatched = areas.some((a: string) => challengeArea === a || challengeArea.includes(a) || a.includes(challengeArea));
+    } else if (userArea && challengeArea) {
+      areaMatched = userArea === challengeArea || challengeArea.includes(userArea) || userArea.includes(challengeArea);
+    }
+
+    if ((areas.length > 0 || userArea) && challengeArea) {
+      if (!areaMatched) {
+        return {
+          allowed: false,
+          reason: `Jurisdiction mismatch: Complaint in area '${challengeArea}' is outside officer's authorized jurisdiction.`,
+        };
+      }
+    } else if (userZone && challengeZone && userZone !== challengeZone) {
+      return {
+        allowed: false,
+        reason: `Zone mismatch: Complaint is in zone '${challengeZone}', but officer is in zone '${userZone}'.`,
+      };
+    }
+  }
+
   const userLevel = user.hierarchyLevel || user.jurisdictionScope || 'state';
 
-  // 1. STATE LEVEL AUTHORITY: Statewide supervision across all 24 districts
+  // 3. STATE LEVEL AUTHORITY: Statewide supervision across all 24 districts
   if (userLevel === 'state') {
     return { allowed: true };
   }
@@ -358,7 +541,7 @@ export function checkGovernmentJurisdiction(
   const challengeDistrict = (challenge.assignedDistrict || challenge.district || '').trim().toLowerCase();
   const userDistrict = (user.district || '').trim().toLowerCase();
 
-  // 2. DISTRICT / DC LEVEL AUTHORITY: Scoped to their specific district
+  // 4. DISTRICT / DC LEVEL AUTHORITY: Scoped to their specific district
   if (userLevel === 'district') {
     if (userDistrict && challengeDistrict && userDistrict !== challengeDistrict) {
       return {
@@ -372,7 +555,7 @@ export function checkGovernmentJurisdiction(
   const challengeSubdivision = (challenge.assignedSubdivision || '').trim().toLowerCase();
   const userSubdivision = (user.subdivision || '').trim().toLowerCase();
 
-  // 3. SUBDIVISION / SDO LEVEL AUTHORITY: Scoped to their specific subdivision
+  // 5. SUBDIVISION / SDO LEVEL AUTHORITY: Scoped to their specific subdivision
   if (userLevel === 'subdivision') {
     if (userDistrict && challengeDistrict && userDistrict !== challengeDistrict) {
       return {
@@ -389,7 +572,7 @@ export function checkGovernmentJurisdiction(
     return { allowed: true };
   }
 
-  // 4. LOCAL / FIELD / DEPARTMENT AUTHORITY: Scoped to block/village & department
+  // 6. LOCAL / FIELD AUTHORITY: Scoped to block/village
   if (userLevel === 'local') {
     if (userDistrict && challengeDistrict && userDistrict !== challengeDistrict) {
       return {
@@ -412,21 +595,6 @@ export function checkGovernmentJurisdiction(
         reason: `Local block jurisdiction mismatch: Officer is assigned to block '${user.block}', but complaint is in '${challenge.assignedBlock || challenge.village}'.`,
       };
     }
-
-    // Check department match if specified
-    const userDept = (user.department || '').trim().toLowerCase();
-    const challengeDept = (challenge.assignedDepartment || challenge.authorityDepartment || challenge.category || '').trim().toLowerCase();
-    if (userDept && challengeDept && !challengeDept.includes(userDept) && !userDept.includes(challengeDept)) {
-      // Allow general administrative officers, but restrict specific department conflicts
-      if (!userDept.includes('administration') && !userDept.includes('general') && !userDept.includes('panchayat')) {
-        return {
-          allowed: false,
-          reason: `Departmental mismatch: Officer belongs to '${user.department}', but complaint is assigned to '${challenge.assignedDepartment || challenge.category}'.`,
-        };
-      }
-    }
-
-    return { allowed: true };
   }
 
   return { allowed: true };

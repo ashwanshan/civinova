@@ -258,4 +258,241 @@ CREATE INDEX IF NOT EXISTS idx_ledger_created_at ON officer_performance_ledger(c
 -- Anti-gaming unique constraint: No duplicate points for the same rule on the same challenge for the same officer
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_unique_event ON officer_performance_ledger(officer_id, challenge_id, rule_code);
 
+-- 7. COMPLAINT CLUSTERS TABLE (AI/GIS Area-Level Work Orders & Problem Clusters)
+CREATE TABLE IF NOT EXISTS complaint_clusters (
+  id VARCHAR(100) PRIMARY KEY,
+  title TEXT NOT NULL,
+  area VARCHAR(200) NOT NULL,
+  district VARCHAR(100) NOT NULL,
+  category VARCHAR(150) NOT NULL,
+  department VARCHAR(250) NOT NULL,
+  center_coordinates JSONB DEFAULT '{"lat": 23.3441, "lng": 85.3096}',
+  radius_meters NUMERIC(8,2) DEFAULT 500,
+  complaint_count INTEGER DEFAULT 1,
+  complaint_ids JSONB DEFAULT '[]',
+  severity VARCHAR(50) DEFAULT 'High',
+  status VARCHAR(50) DEFAULT 'Suggested', -- 'Suggested' | 'Verified' | 'Assigned' | 'In Progress' | 'Resolved' | 'Rejected'
+  ai_similarity_score INTEGER DEFAULT 85,
+  ai_summary TEXT,
+  suggested_action TEXT,
+  suggested_team VARCHAR(250),
+  assigned_team VARCHAR(250),
+  assigned_authority VARCHAR(250),
+  assigned_at TIMESTAMP WITH TIME ZONE,
+  verified_by VARCHAR(200),
+  verified_at TIMESTAMP WITH TIME ZONE,
+  rejection_reason TEXT,
+  is_innovation_challenge BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_clusters_district ON complaint_clusters(district);
+CREATE INDEX IF NOT EXISTS idx_clusters_category ON complaint_clusters(category);
+CREATE INDEX IF NOT EXISTS idx_clusters_status ON complaint_clusters(status);
+CREATE INDEX IF NOT EXISTS idx_clusters_department ON complaint_clusters(department);
+CREATE INDEX IF NOT EXISTS idx_clusters_is_challenge ON complaint_clusters(is_innovation_challenge);
+
+-- Extended columns on challenges
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS cluster_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS is_promoted_challenge BOOLEAN DEFAULT FALSE;
+CREATE INDEX IF NOT EXISTS idx_challenges_cluster_id ON challenges(cluster_id);
+
+-- 8. IDEA AI ASSESSMENTS TABLE (Audit-traceable 12-metric evaluation)
+CREATE TABLE IF NOT EXISTS idea_ai_assessments (
+  id VARCHAR(100) PRIMARY KEY,
+  innovation_id VARCHAR(100) NOT NULL,
+  challenge_id VARCHAR(100) NOT NULL,
+  author_id VARCHAR(100) NOT NULL,
+  overall_potential_score INTEGER NOT NULL,
+  feasibility_score INTEGER NOT NULL,
+  feasibility_reason TEXT,
+  scalability_score INTEGER NOT NULL,
+  scalability_reason TEXT,
+  cost_efficiency_score INTEGER NOT NULL,
+  cost_efficiency_reason TEXT,
+  impact_score INTEGER NOT NULL,
+  impact_reason TEXT,
+  technical_complexity VARCHAR(50) DEFAULT 'Medium',
+  estimated_cost VARCHAR(100),
+  estimated_timeline VARCHAR(100),
+  required_technologies JSONB DEFAULT '[]',
+  required_infrastructure JSONB DEFAULT '[]',
+  major_risks JSONB DEFAULT '[]',
+  implementation_requirements JSONB DEFAULT '[]',
+  recommendations JSONB DEFAULT '[]',
+  ai_explanation TEXT,
+  model_identifier VARCHAR(100) DEFAULT 'Gemini-Flash',
+  assessed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_assessments_innovation ON idea_ai_assessments(innovation_id);
+CREATE INDEX IF NOT EXISTS idx_assessments_challenge ON idea_ai_assessments(challenge_id);
+
+-- 9. IDEA PROBLEM MATCHES TABLE (Government Problem <-> Student Idea Matching)
+CREATE TABLE IF NOT EXISTS idea_problem_matches (
+  id VARCHAR(100) PRIMARY KEY,
+  innovation_id VARCHAR(100) NOT NULL,
+  challenge_id VARCHAR(100) NOT NULL,
+  match_score INTEGER NOT NULL,
+  match_reason TEXT NOT NULL,
+  addressed_complaint_ids JSONB DEFAULT '[]',
+  relevant_department VARCHAR(250),
+  area VARCHAR(200),
+  matched_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_matches_innovation ON idea_problem_matches(innovation_id);
+CREATE INDEX IF NOT EXISTS idx_matches_challenge ON idea_problem_matches(challenge_id);
+
+-- 10. DEPARTMENTS TABLE (Configurable Civic & Government Departments)
+CREATE TABLE IF NOT EXISTS departments (
+  id VARCHAR(100) PRIMARY KEY,
+  name VARCHAR(250) UNIQUE NOT NULL,
+  code VARCHAR(50) UNIQUE NOT NULL,
+  description TEXT,
+  status VARCHAR(50) DEFAULT 'active',
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_departments_status ON departments(status);
+CREATE INDEX IF NOT EXISTS idx_departments_code ON departments(code);
+
+-- 11. AUDIT LOGS TABLE (Comprehensive Administrative & Security Trail)
+CREATE TABLE IF NOT EXISTS audit_logs (
+  id VARCHAR(100) PRIMARY KEY,
+  user_id VARCHAR(100) NOT NULL,
+  user_name VARCHAR(200),
+  user_role VARCHAR(50),
+  action VARCHAR(100) NOT NULL,
+  target_type VARCHAR(100),
+  target_id VARCHAR(100),
+  details JSONB DEFAULT '{}',
+  ip_address VARCHAR(100),
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at);
+CREATE INDEX IF NOT EXISTS idx_audit_logs_target ON audit_logs(target_type, target_id);
+
+-- 12. COMPLAINT MEDIA TABLE (Geo-Tagged Camera Evidential Records)
+CREATE TABLE IF NOT EXISTS complaint_media (
+  id VARCHAR(100) PRIMARY KEY,
+  complaint_id VARCHAR(100) NOT NULL,
+  uploaded_by VARCHAR(100),
+  image_url TEXT NOT NULL,
+  latitude NUMERIC(10,6),
+  longitude NUMERIC(10,6),
+  accuracy NUMERIC(8,2),
+  address TEXT,
+  captured_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  camera_source VARCHAR(150),
+  metadata JSONB DEFAULT '{}'
+);
+
+CREATE INDEX IF NOT EXISTS idx_complaint_media_complaint ON complaint_media(complaint_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_media_uploaded_by ON complaint_media(uploaded_by);
+CREATE INDEX IF NOT EXISTS idx_complaint_media_captured_at ON complaint_media(captured_at);
+
+-- Add Extended Columns to users and challenges
+ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status VARCHAR(50) DEFAULT 'APPROVED';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status VARCHAR(50) DEFAULT 'active';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS department_id VARCHAR(100);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id VARCHAR(100);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_by VARCHAR(100);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
+ALTER TABLE users ADD COLUMN IF NOT EXISTS qualification VARCHAR(200);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS specialization VARCHAR(250);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS experience VARCHAR(100);
+
+CREATE INDEX IF NOT EXISTS idx_users_approval_status ON users(approval_status);
+CREATE INDEX IF NOT EXISTS idx_users_account_status ON users(account_status);
+CREATE INDEX IF NOT EXISTS idx_users_department_id ON users(department_id);
+CREATE INDEX IF NOT EXISTS idx_users_employee_id ON users(employee_id);
+
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS department_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS assigned_employee_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS assigned_employee_name VARCHAR(200);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS location_accuracy NUMERIC(8,2);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS geo_camera_media JSONB DEFAULT '[]';
+
+-- 13. COMPLAINT TASKS TABLE (Multi-Department Sub-Tasks under a Unified Complaint)
+CREATE TABLE IF NOT EXISTS complaint_tasks (
+  id VARCHAR(100) PRIMARY KEY,
+  complaint_id VARCHAR(100) NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+  department_id VARCHAR(100) NOT NULL,
+  department_name VARCHAR(250) NOT NULL,
+  category VARCHAR(150),
+  subcategory VARCHAR(150),
+  title TEXT NOT NULL,
+  description TEXT,
+  priority VARCHAR(50) DEFAULT 'High',
+  status VARCHAR(50) DEFAULT 'PENDING_ASSIGNMENT',
+  assigned_employee_id VARCHAR(100),
+  assigned_employee_name VARCHAR(200),
+  assigned_at TIMESTAMP WITH TIME ZONE,
+  resolution_notes TEXT,
+  created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_complaint_tasks_complaint_id ON complaint_tasks(complaint_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_tasks_department_id ON complaint_tasks(department_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_tasks_assigned_employee ON complaint_tasks(assigned_employee_id);
+CREATE INDEX IF NOT EXISTS idx_complaint_tasks_status ON complaint_tasks(status);
+
+-- Extended Geo-Jurisdiction & Workload Columns on users
+ALTER TABLE users ADD COLUMN IF NOT EXISTS zone_id VARCHAR(100);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS area_id VARCHAR(100);
+ALTER TABLE users ADD COLUMN IF NOT EXISTS jurisdiction JSONB DEFAULT '[]';
+ALTER TABLE users ADD COLUMN IF NOT EXISTS active_complaint_workload INTEGER DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_users_zone_id ON users(zone_id);
+CREATE INDEX IF NOT EXISTS idx_users_area_id ON users(area_id);
+CREATE INDEX IF NOT EXISTS idx_users_jurisdiction ON users USING gin (jurisdiction);
+
+-- Extended Classification & Assignment Columns on challenges
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS category_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS subcategory_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS zone_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS area_id VARCHAR(100);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS ai_confidence NUMERIC(4,2);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS assignment_status VARCHAR(50) DEFAULT 'PENDING_ASSIGNMENT';
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS multi_issue BOOLEAN DEFAULT FALSE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS multi_issue_details JSONB DEFAULT '[]';
+
+CREATE INDEX IF NOT EXISTS idx_challenges_zone_id ON challenges(zone_id);
+CREATE INDEX IF NOT EXISTS idx_challenges_area_id ON challenges(area_id);
+CREATE INDEX IF NOT EXISTS idx_challenges_assignment_status ON challenges(assignment_status);
+CREATE INDEX IF NOT EXISTS idx_challenges_department_id ON challenges(department_id);
+CREATE INDEX IF NOT EXISTS idx_challenges_assigned_employee_id ON challenges(assigned_employee_id);
+
+-- 14. SLA, ESCALATION, RESOLUTION PROOF & COLLABORATION COLUMNS
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS sla_due_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS sla_status VARCHAR(50) DEFAULT 'ON_TIME';
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escalated_by VARCHAR(150);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escalation_reason TEXT;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_submitted_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS citizen_verified_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS collaboration_candidate BOOLEAN DEFAULT FALSE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS collaboration_reason TEXT;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS reopen_count INTEGER DEFAULT 0;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_notes TEXT;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_location TEXT;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_coordinates JSONB DEFAULT '{}';
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_timestamp VARCHAR(50);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_submitted_by VARCHAR(150);
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;
+ALTER TABLE challenges ADD COLUMN IF NOT EXISTS recurring_count INTEGER DEFAULT 0;
+
+CREATE INDEX IF NOT EXISTS idx_challenges_sla_due_at ON challenges(sla_due_at);
+CREATE INDEX IF NOT EXISTS idx_challenges_sla_status ON challenges(sla_status);
+CREATE INDEX IF NOT EXISTS idx_challenges_escalated_at ON challenges(escalated_at);
+CREATE INDEX IF NOT EXISTS idx_challenges_collab_candidate ON challenges(collaboration_candidate);
+CREATE INDEX IF NOT EXISTS idx_challenges_is_recurring ON challenges(is_recurring);
 

@@ -33,6 +33,7 @@ import {
 import confetti from 'canvas-confetti';
 import { DuplicateDetectionModal, DuplicateModalData } from './DuplicateDetectionModal';
 import { ApiClient } from '../utils/apiClient';
+import { GeoTaggedCamera, GeoTaggedCaptureResult } from './GeoTaggedCamera';
 
 interface ProblemTemplate {
   label: string;
@@ -69,7 +70,7 @@ const COMMON_PROBLEM_TEMPLATES: ProblemTemplate[] = [
   {
     label: '⚡ Frequent power outages',
     transcript: 'Our village and local school face frequent recurring power cuts and blackout hours, disrupting classrooms and basic utilities.',
-    category: 'Smart Classrooms & Digital EdTech',
+    category: 'Energy',
     district: 'Dhanbad',
     village: 'Katras Colliery School',
     affected: 850,
@@ -79,7 +80,7 @@ const COMMON_PROBLEM_TEMPLATES: ProblemTemplate[] = [
   {
     label: '💻 No computers in school',
     transcript: 'Our school lacks functional computers and digital laboratory equipment, restricting students from gaining essential digital skills.',
-    category: 'STEM, Robotics & Virtual Science Labs',
+    category: 'Education',
     district: 'Dumka',
     village: 'Shikaripara Block High School',
     affected: 920,
@@ -89,7 +90,7 @@ const COMMON_PROBLEM_TEMPLATES: ProblemTemplate[] = [
   {
     label: '🗣️ Tribal language learning tools',
     transcript: 'Primary school students speak Santhali but study material is only in Hindi, creating learning barriers and student dropouts.',
-    category: 'Vernacular & Multilingual AI Tutoring',
+    category: 'Education',
     district: 'East Singhbhum',
     village: 'Potka Block Primary School',
     affected: 1450,
@@ -158,7 +159,18 @@ export const ReportWizard: React.FC = () => {
   // Step 4: Evidence Files
   const [uploadedPhotos, setUploadedPhotos] = useState<string[]>([]);
   const [isUploadingPhotos, setIsUploadingPhotos] = useState<boolean>(false);
+  const [showGeoCamera, setShowGeoCamera] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const handleGeoCameraCapture = (result: GeoTaggedCaptureResult) => {
+    const photoToUse = result.watermarkedData || result.imageData;
+    setUploadedPhotos((prev) => [...prev, photoToUse]);
+    setCoordinates({ lat: result.latitude, lng: result.longitude });
+    setGpsDetected(true);
+    if (result.address && (!villageName || villageName.trim() === 'Not provided')) {
+      setVillageName(result.address);
+    }
+  };
 
   // Step 5: Impact Sliders & AI Assessment
   const [affectedRange, setAffectedRange] = useState<'<50' | '50-500' | '500-2000' | '2000+'>('500-2000');
@@ -193,6 +205,23 @@ export const ReportWizard: React.FC = () => {
   const [isAiAnalyzing, setIsAiAnalyzing] = useState<boolean>(false);
   const [generatedProblemId, setGeneratedProblemId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+
+  // Geo-Jurisdiction & Department Routing State
+  const [aiDepartmentId, setAiDepartmentId] = useState<string>('PWD');
+  const [aiDepartmentName, setAiDepartmentName] = useState<string>('Public Works Department (PWD)');
+  const [aiZoneId, setAiZoneId] = useState<string>('');
+  const [aiAreaId, setAiAreaId] = useState<string>('');
+  const [aiMultiIssue, setAiMultiIssue] = useState<boolean>(false);
+  const [aiSecondaryTasks, setAiSecondaryTasks] = useState<any[]>([]);
+  const [aiClassificationReason, setAiClassificationReason] = useState<string>('');
+  const [submittedAssignment, setSubmittedAssignment] = useState<{
+    departmentName: string;
+    areaId: string;
+    assignedEmployeeName?: string;
+    assignmentStatus: string;
+    complaintId: string;
+    tasks?: any[];
+  } | null>(null);
 
   // Elapsed timer tracker
   useEffect(() => {
@@ -309,7 +338,15 @@ export const ReportWizard: React.FC = () => {
     setAiIsRdSolutionUseful(analysis.isRdSolutionUseful);
     setAiSuggestedTechSolutions(analysis.suggestedTechnologySolutions || []);
     setAiEngineUsed('Multilingual-NLP-Heuristic');
-    setAiConfidence(0.90);
+    setAiConfidence(analysis.confidence || 0.94);
+
+    if (analysis.departmentId) setAiDepartmentId(analysis.departmentId);
+    if (analysis.departmentName) setAiDepartmentName(analysis.departmentName);
+    if (analysis.zoneId) setAiZoneId(analysis.zoneId);
+    if (analysis.areaId) setAiAreaId(analysis.areaId);
+    if (analysis.multiIssue !== undefined) setAiMultiIssue(analysis.multiIssue);
+    if (analysis.secondaryTasks) setAiSecondaryTasks(analysis.secondaryTasks);
+    if (analysis.classificationReason) setAiClassificationReason(analysis.classificationReason);
 
     if (analysis.district && analysis.district !== 'Not provided' && (!selectedDistrict || selectedDistrict === 'Ranchi')) {
       setFormDistrict(analysis.district);
@@ -373,6 +410,14 @@ export const ReportWizard: React.FC = () => {
         }
         if (serverAnalysis.confidence) setAiConfidence(serverAnalysis.confidence);
         if (serverAnalysis.aiEngineUsed) setAiEngineUsed(serverAnalysis.aiEngineUsed);
+        if (serverAnalysis.departmentId) setAiDepartmentId(serverAnalysis.departmentId);
+        if (serverAnalysis.departmentName) setAiDepartmentName(serverAnalysis.departmentName);
+        if (serverAnalysis.zoneId) setAiZoneId(serverAnalysis.zoneId);
+        if (serverAnalysis.areaId) setAiAreaId(serverAnalysis.areaId);
+        if (serverAnalysis.multiIssue !== undefined) setAiMultiIssue(serverAnalysis.multiIssue);
+        if (serverAnalysis.secondaryTasks) setAiSecondaryTasks(serverAnalysis.secondaryTasks);
+        if (serverAnalysis.reason) setAiClassificationReason(serverAnalysis.reason);
+
         if (serverAnalysis.district && serverAnalysis.district !== 'Not provided' && (!selectedDistrict || selectedDistrict === 'Ranchi')) {
           setFormDistrict(serverAnalysis.district);
         }
@@ -589,7 +634,8 @@ export const ReportWizard: React.FC = () => {
           },
         ] : [];
 
-    const finalAssignedUniv = matchedOrgsToUse.length > 0 ? matchedOrgsToUse[0].universityName : '';
+    // Strict Policy (Section 4 & 5): University participation is strictly opt-in. A university or college MUST NOT be automatically attached upon citizen complaint intake.
+    const finalAssignedUniv = '';
 
     const cleanVillage = villageName && villageName.trim() && villageName.trim() !== 'Not provided' ? villageName.trim() : 'Not provided';
     const cleanDistrict = selectedDistrict && selectedDistrict !== 'Not provided' ? selectedDistrict : 'Not provided';
@@ -637,15 +683,13 @@ export const ReportWizard: React.FC = () => {
         ],
         recommendedDepartments: aiRequiredExpertise.length > 0 ? aiRequiredExpertise : (matchedDept ? [matchedDept] : []),
       },
-      solutionMatches: matchedOrgsToUse,
+      solutionMatches: [],
       timelineUpdates: [
         {
           stage: 'Submitted',
           date: new Date().toISOString().split('T')[0],
           actor: currentUser ? `${currentUser.name} (Citizen)` : 'Citizen (You)',
-          notes: finalAssignedUniv
-            ? `Challenge registered: Dual-track resolution initiated. Routed to "${aiAssignedAuthority}" for physical resolution (${aiAuthorityExpectedResolution}) and ${finalAssignedUniv} for R&D innovation.`
-            : `Challenge registered: Dual-track resolution initiated. Routed to "${aiAssignedAuthority}" for physical resolution (${aiAuthorityExpectedResolution}).`,
+          notes: `Challenge registered: Government department dispatched for physical resolution (${aiAuthorityExpectedResolution}). Eligible for voluntary academic R&D opt-in.`,
         },
       ],
       originalComplaintText: problemDescription,
@@ -658,7 +702,7 @@ export const ReportWizard: React.FC = () => {
       severity: aiPriority,
       relevantDomain: aiRelevantDomain || 'Civil Infrastructure & Societal Systems',
       requiredExpertise: aiRequiredExpertise.length > 0 ? aiRequiredExpertise : (matchedDept ? [matchedDept] : []),
-      assignedUniversity: finalAssignedUniv,
+      assignedUniversity: undefined,
       assignedTeam: '',
       assignedIndustryPartner: '',
       progress: 0,
@@ -670,18 +714,34 @@ export const ReportWizard: React.FC = () => {
       authorityStatus: 'Assigned',
       authorityExpectedResolution: aiAuthorityExpectedResolution,
       authorityVerificationEvidence: [],
-      isRdSolutionUseful: Boolean(aiIsRdSolutionUseful && matchedOrgsToUse.length > 0),
+      isRdSolutionUseful: Boolean(aiIsRdSolutionUseful),
       suggestedTechnologySolutions: aiSuggestedTechSolutions.length > 0 ? aiSuggestedTechSolutions : [
         'AI computer-vision damage detection & geospatial telemetry',
         'Predictive maintenance IoT sensors',
       ],
-      rdStatus: matchedOrgsToUse.length > 0 ? 'Matched' : 'Not Applicable',
+      rdStatus: 'Pending Match',
       prototypeResearchOutput: '',
+      departmentId: aiDepartmentId || 'PWD',
+      assignedDepartment: aiDepartmentName || aiAuthorityDepartment || 'Public Works Department (PWD)',
+      zoneId: aiZoneId || (selectedDistrict !== 'Not provided' ? selectedDistrict : 'NOIDA'),
+      areaId: aiAreaId || (cleanVillage !== 'Not provided' ? cleanVillage : 'SECTOR_62'),
+      aiConfidence: aiConfidence,
+      multiIssue: aiMultiIssue,
+      multiIssueDetails: aiMultiIssue ? aiSecondaryTasks : undefined,
+      secondaryTasks: aiSecondaryTasks,
     };
 
     const finalizeProblemSubmission = async (prob: Problem) => {
-      await addProblem(prob);
-      setGeneratedProblemId(prob.id);
+      const created = await addProblem(prob);
+      setGeneratedProblemId(created?.id || prob.id);
+      setSubmittedAssignment({
+        departmentName: created?.assignedDepartment || prob.assignedDepartment || aiDepartmentName || 'Public Works Department (PWD)',
+        areaId: created?.areaId || prob.areaId || villageName || 'Sector 62',
+        assignedEmployeeName: (created as any)?.assignedEmployeeName,
+        assignmentStatus: (created as any)?.assignmentStatus || ((created?.status as any) === 'Pending Assignment' ? 'PENDING_ASSIGNMENT' : 'ASSIGNED'),
+        complaintId: created?.id || prob.id,
+        tasks: (created as any)?.tasks,
+      });
       setCurrentStep(7); // Show tracking/status
       setIsSubmitting(false);
       confetti({
@@ -1090,96 +1150,225 @@ export const ReportWizard: React.FC = () => {
                 </div>
               )}
 
-              {/* Automatic Gemini AI Classification Breakdown Card (ONLY when problem is valid & verified) */}
+              {/* Automatic Gemini AI Classification Breakdown Card (Matching User UX Specification) */}
               {problemDescription.trim().length >= 20 && isProblemValid && (
-                <div className="p-4 rounded-xl bg-white border-2 border-emerald-400/80 shadow-xs space-y-2.5 animate-in fade-in duration-200">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs border-b border-slate-100 pb-2">
-                    <span className="font-extrabold text-emerald-950 flex items-center space-x-2">
-                      <span className="w-5 h-5 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-800">
-                        <Sparkles className="w-3.5 h-3.5" />
-                      </span>
-                      <span>
-                        AI Detected Category:{' '}
-                        <span className="text-[#006837] font-black text-sm bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200">
-                          {aiCategory}
+                <div className="p-4 sm:p-5 rounded-2xl bg-white border-2 border-emerald-500 shadow-md space-y-4 animate-in fade-in duration-200">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                    <div className="flex items-center space-x-2">
+                      <div className="w-7 h-7 rounded-lg bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+                        <Sparkles className="w-4 h-4" />
+                      </div>
+                      <div>
+                        <span className="text-xs font-bold uppercase tracking-wider text-slate-500 block">
+                          AI Complaint Diagnosis
                         </span>
-                      </span>
-                    </span>
+                        <span className="text-sm font-extrabold text-slate-900">
+                          {aiCategory} • <span className="text-emerald-700">{aiSubcategory}</span>
+                        </span>
+                      </div>
+                    </div>
+
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1">
-                        <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                        <span>Problem Statement Verified</span>
+                      <span className={`text-[11px] font-bold px-2.5 py-1 rounded-full border flex items-center gap-1 ${
+                        aiConfidence >= 0.90
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : aiConfidence >= 0.70
+                          ? 'bg-blue-50 text-blue-800 border-blue-300'
+                          : 'bg-amber-50 text-amber-800 border-amber-300'
+                      }`}>
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        <span>AI Confidence: {Math.round(aiConfidence * 100)}%</span>
                       </span>
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
-                        AI Confidence: {Math.round(aiConfidence * 100)}%
-                      </span>
+
                       <button
                         type="button"
                         onClick={() => setShowManualCategoryPicker(!showManualCategoryPicker)}
-                        className="text-[10px] font-bold text-slate-500 hover:text-slate-800 underline cursor-pointer"
+                        className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition cursor-pointer"
                       >
-                        {showManualCategoryPicker ? '▲ Hide manual options' : '⚙️ Change category (optional)'}
+                        {showManualCategoryPicker ? '▲ Close Picker' : '⚙️ Change'}
                       </button>
                     </div>
                   </div>
 
-                  {/* Dual-Track Automated Classification Details */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
-                    <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                      <div className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1">
-                        <span>🏛️</span>
-                        <span>Responsible Statutory Authority</span>
-                      </div>
-                      <div className="font-bold text-slate-900 mt-0.5 truncate" title={aiAssignedAuthority}>
-                        {aiAssignedAuthority}
-                      </div>
-                      <div className="text-[11px] text-slate-600 mt-0.5 line-clamp-1">
-                        Dept: {aiAuthorityDepartment || 'Civil & Municipal Works'}
-                      </div>
+                  {/* Classification Details Grid */}
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Responsible Department
+                      </span>
+                      <span className="font-extrabold text-slate-900 text-sm mt-0.5 block truncate" title={aiDepartmentName}>
+                        {aiDepartmentName}
+                      </span>
+                      <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded mt-1 inline-block">
+                        Code: {aiDepartmentId}
+                      </span>
                     </div>
 
-                    {/* University & R&D Match Card: Shown ONLY when verified match exists */}
-                    {aiMatchedOrgs.length > 0 && aiMatchedOrgs[0]?.name ? (
-                      <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                        <div className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1">
-                          <span>🎓</span>
-                          <span>Innovation & R&D Match</span>
-                        </div>
-                        <div className="font-bold text-slate-900 mt-0.5 truncate" title={aiMatchedOrgs[0].name}>
-                          {aiMatchedOrgs[0].name}
-                        </div>
-                        <div className="text-[11px] text-slate-600 mt-0.5 line-clamp-1">
-                          {aiIsRdSolutionUseful ? 'R&D Innovation Track Assigned' : 'Physical Repair Priority'}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="p-2 rounded-lg bg-slate-50 border border-slate-200/80">
-                        <div className="text-[10px] uppercase font-bold text-slate-500 flex items-center gap-1">
-                          <span>🏛️</span>
-                          <span>Resolution Track</span>
-                        </div>
-                        <div className="font-bold text-slate-900 mt-0.5 truncate">
-                          Direct Ground Authority
-                        </div>
-                        <div className="text-[11px] text-slate-600 mt-0.5 line-clamp-1">
-                          Physical maintenance & repair priority
-                        </div>
-                      </div>
-                    )}
-                  </div>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Location / Jurisdiction
+                      </span>
+                      <span className="font-extrabold text-slate-900 text-sm mt-0.5 block truncate">
+                        {aiAreaId || villageName || selectedDistrict || 'Sector 62'}
+                      </span>
+                      <span className="text-[10px] text-slate-500 mt-1 block">
+                        Zone: {aiZoneId || selectedDistrict || 'NOIDA'}
+                      </span>
+                    </div>
 
-                  <div className="flex flex-wrap items-center justify-between text-[11px] text-slate-500 pt-1">
-                    <span>
-                      📍 Location: <strong>{selectedDistrict}</strong> (Jharkhand)
-                    </span>
-                    <span className="flex items-center gap-1">
-                      <span>Priority:</span>
-                      <span className={`px-2 py-0.5 rounded font-black text-[10px] text-white ${
-                        aiPriority === 'Critical' ? 'bg-red-600' : aiPriority === 'High' ? 'bg-amber-600' : 'bg-blue-600'
-                      }`}>
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                      <span className="text-[10px] uppercase font-bold text-slate-500 block">
+                        Recommended Priority
+                      </span>
+                      <span className="font-extrabold text-slate-900 text-sm mt-0.5 block">
                         {aiPriority}
                       </span>
-                    </span>
+                      <span className={`text-[10px] font-black text-white px-2 py-0.5 rounded mt-1 inline-block ${
+                        aiPriority === 'Critical' ? 'bg-red-600' : aiPriority === 'High' ? 'bg-amber-600' : 'bg-blue-600'
+                      }`}>
+                        SLA: 24 - 48h
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Multi-Issue Warning / Notice Banner */}
+                  {aiMultiIssue && aiSecondaryTasks.length > 0 && (
+                    <div className="p-3 bg-purple-50/80 border border-purple-200 rounded-xl space-y-1.5">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-purple-900">
+                        <span>⚡</span>
+                        <span>Multi-Issue Problem Detected (Multi-Department Routing)</span>
+                      </div>
+                      <p className="text-[11px] text-purple-800">
+                        This complaint involves multiple municipal aspects. Primary case will be routed to <strong>{aiDepartmentName}</strong>, and automated sub-tasks will be created for:
+                      </p>
+                      <div className="flex flex-wrap gap-1.5 pt-1">
+                        {aiSecondaryTasks.map((task, idx) => (
+                          <span key={idx} className="px-2 py-0.5 rounded-md bg-white border border-purple-300 text-[10px] font-bold text-purple-900">
+                            {task.departmentId || task.departmentName}: {task.subcategory || task.title}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* AI CONFIDENCE SAFETY INTERACTION (Spec Section 11) */}
+                  {aiConfidence >= 0.90 ? (
+                    <div className="p-3 bg-emerald-50 border border-emerald-300 rounded-xl text-emerald-950 text-xs flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                        <div>
+                          <span className="font-bold">High Precision AI Diagnosis ({Math.round(aiConfidence * 100)}%)</span>
+                          <p className="text-[11px] text-emerald-800 mt-0.5">High confidence classification. Please confirm details below.</p>
+                        </div>
+                      </div>
+                      <span className="px-2 py-0.5 bg-emerald-200 text-emerald-900 font-bold text-[10px] rounded uppercase">Verified</span>
+                    </div>
+                  ) : aiConfidence >= 0.70 ? (
+                    <div className="p-3.5 bg-blue-50 border border-blue-300 rounded-xl text-blue-950 text-xs space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Sparkles className="w-4 h-4 text-blue-600 shrink-0" />
+                          <span className="font-bold">AI Diagnosis Verification ({Math.round(aiConfidence * 100)}%)</span>
+                        </div>
+                        <span className="text-[10px] font-bold bg-blue-200 text-blue-900 px-2 py-0.5 rounded">Please Verify</span>
+                      </div>
+                      <p className="text-[11px] text-blue-800">
+                        Please verify: Is <strong>{aiCategory} ({aiSubcategory})</strong> under <strong>{aiDepartmentName}</strong> accurate for your complaint?
+                      </p>
+                      <div className="flex gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setAiConfidence(0.95)}
+                          className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-[11px] rounded-lg transition cursor-pointer"
+                        >
+                          ✓ Yes, Classification is Correct
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setShowManualCategoryPicker(true)}
+                          className="px-3 py-1 bg-white hover:bg-blue-100 border border-blue-300 text-blue-800 font-semibold text-[11px] rounded-lg transition cursor-pointer"
+                        >
+                          ⚙️ Modify Category / Dept
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-xl text-amber-950 text-xs space-y-2">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                          <span className="font-bold">AI Clarification Needed ({Math.round(aiConfidence * 100)}%)</span>
+                        </div>
+                        <span className="text-[10px] font-bold bg-amber-200 text-amber-900 px-2 py-0.5 rounded">Uncertain</span>
+                      </div>
+                      <p className="text-[11px] text-amber-800">
+                        AI needs clarification before dispatch: What is the primary problem you are reporting?
+                      </p>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiCategory('Roads & Transport');
+                            setAiSubcategory('Road Damage / Pothole');
+                            setAiDepartmentId('PWD');
+                            setAiDepartmentName('Public Works Department (PWD)');
+                            setAiConfidence(0.92);
+                          }}
+                          className="p-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-left transition cursor-pointer"
+                        >
+                          🛣️ Damaged Road / Pothole
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiCategory('Water & Sanitation');
+                            setAiSubcategory('Drainage / Waterlogging');
+                            setAiDepartmentId('DRAINAGE_SEWERAGE');
+                            setAiDepartmentName('Drainage & Sewerage Department');
+                            setAiConfidence(0.92);
+                          }}
+                          className="p-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-left transition cursor-pointer"
+                        >
+                          🌊 Waterlogging / Drainage
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiCategory('Energy');
+                            setAiSubcategory('Street Light Failure');
+                            setAiDepartmentId('ELECTRICAL_STREET_LIGHTING');
+                            setAiDepartmentName('Electrical & Street Lighting');
+                            setAiConfidence(0.92);
+                          }}
+                          className="p-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-[11px] font-bold text-left transition cursor-pointer"
+                        >
+                          💡 Street Light / Electrical
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Confirm & Submit Actions matching Spec */}
+                  <div className="pt-2 flex flex-col sm:flex-row items-center justify-between gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setShowManualCategoryPicker(!showManualCategoryPicker)}
+                      className="w-full sm:w-auto px-4 py-2 rounded-xl border border-slate-300 hover:bg-slate-100 text-slate-700 font-bold text-xs transition cursor-pointer"
+                    >
+                      [ ⚙️ Change Classification ]
+                    </button>
+
+                    <div className="flex items-center gap-2 w-full sm:w-auto">
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={handleSubmit}
+                        className="w-full sm:w-auto min-h-[42px] px-6 py-2 rounded-xl bg-[#006837] hover:bg-[#00522c] text-white font-extrabold text-xs shadow-md transition flex items-center justify-center space-x-1.5 cursor-pointer active:scale-98"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        <span>[ Confirm & Submit ]</span>
+                      </button>
+                    </div>
                   </div>
                 </div>
               )}
@@ -1552,17 +1741,28 @@ export const ReportWizard: React.FC = () => {
                 Supports JPG, PNG, WebP up to 5MB (Optional)
               </div>
 
-              <div className="mt-4 flex items-center justify-center space-x-3">
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-3">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setShowGeoCamera(true);
+                  }}
+                  className="min-h-[42px] px-5 py-2.5 rounded-xl bg-[#006837] hover:bg-[#00522c] text-white text-xs font-bold transition flex items-center space-x-2 cursor-pointer shadow-md"
+                >
+                  <Camera className="w-4 h-4" />
+                  <span>{language === 'hi' ? '📍 भू-टैग कैमरा खोलें (GPS लॉक)' : '📍 Open Geo-Tagged Camera (GPS Lock)'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     fileInputRef.current?.click();
                   }}
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer shadow-xs"
+                  className="min-h-[42px] px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer shadow-2xs"
                 >
-                  <Camera className="w-4 h-4" />
-                  <span>{language === 'hi' ? 'फ़ोटो अपलोड करें' : 'Upload Photo'}</span>
+                  <UploadCloud className="w-4 h-4 text-slate-500" />
+                  <span>{language === 'hi' ? 'गैलरी से चुनें' : 'Upload from Device'}</span>
                 </button>
               </div>
             </div>
@@ -1845,39 +2045,124 @@ export const ReportWizard: React.FC = () => {
           </div>
         )}
 
-        {/* STEP 7: Tracking & Status (Success State) */}
+        {/* STEP 7: Tracking & Status (Success State matching Spec Section 22) */}
         {currentStep === 7 && generatedProblemId && (
-          <div className="text-center py-4 sm:py-6 space-y-4 animate-in zoom-in-95 duration-200">
-            <div className="w-16 h-16 bg-emerald-100 text-emerald-700 rounded-full flex items-center justify-center mx-auto ring-8 ring-emerald-50">
+          <div className="text-center py-4 sm:py-6 space-y-5 animate-in zoom-in-95 duration-200">
+            <div className="w-16 h-16 bg-emerald-100 text-[#006837] rounded-full flex items-center justify-center mx-auto ring-8 ring-emerald-50">
               <CheckCircle2 className="w-8 h-8" />
             </div>
 
-            <span className="inline-block text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200">
-              {t.officialRegisteredBanner}
-            </span>
-
-            <h2 className="text-xl sm:text-2xl font-black text-slate-900">
-              {t.successHeading}
-            </h2>
-            <p className="text-xs sm:text-sm text-slate-600 max-w-md mx-auto">
-              {t.successSub}
-            </p>
-
-            {/* Generated ID Badge */}
-            <div className="p-4 rounded-xl bg-slate-900 text-white max-w-sm mx-auto shadow-md">
-              <span className="text-[11px] text-slate-400 uppercase tracking-wider block font-medium">
-                {t.trackingIdLabel}
+            <div>
+              <span className="inline-block text-xs font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 px-3 py-1 rounded-full border border-emerald-200 mb-2">
+                Complaint Submitted ✓
               </span>
-              <span className="text-xl sm:text-2xl font-mono font-black text-emerald-400 tracking-wider">
-                {generatedProblemId}
-              </span>
+              <h2 className="text-xl sm:text-2xl font-black text-slate-900">
+                {t.successHeading || 'Official Civic Complaint Registered'}
+              </h2>
             </div>
 
-            <div className="text-xs text-slate-500">
-              {t.saveIdNote}
+            {/* Structured Complaint Details Card */}
+            <div className="p-5 rounded-2xl bg-white border-2 border-emerald-300 max-w-md mx-auto shadow-sm text-left space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <span className="text-xs font-bold text-slate-500 uppercase">Complaint ID</span>
+                <span className="font-mono font-black text-emerald-700 text-base">
+                  {submittedAssignment?.complaintId || generatedProblemId}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Problem / Category</span>
+                  <span className="font-bold text-slate-900 truncate block">
+                    {aiCategory}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Specific Issue</span>
+                  <span className="font-bold text-slate-900 truncate block">
+                    {aiSubcategory || problemTitle || 'Civic Issue'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Department</span>
+                  <span className="font-bold text-slate-900">
+                    {submittedAssignment?.departmentName || aiDepartmentName}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Area / Jurisdiction</span>
+                  <span className="font-bold text-slate-900">
+                    {submittedAssignment?.areaId || villageName || 'Sector 62'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Priority</span>
+                  <span className={`inline-block px-2 py-0.5 rounded font-black text-[10px] ${
+                    aiPriority === 'Critical' ? 'bg-red-100 text-red-800' : aiPriority === 'High' ? 'bg-amber-100 text-amber-800' : 'bg-blue-100 text-blue-800'
+                  }`}>
+                    {aiPriority || 'High'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Complaint Status</span>
+                  <span className={`inline-block px-2 py-0.5 rounded font-black text-[10px] ${
+                    submittedAssignment?.assignmentStatus === 'ASSIGNED'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}>
+                    {submittedAssignment?.assignmentStatus === 'ASSIGNED' ? 'ASSIGNED' : 'PENDING_ASSIGNMENT'}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Submitted Date</span>
+                  <span className="font-bold text-slate-900">
+                    {new Date().toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })}
+                  </span>
+                </div>
+
+                <div>
+                  <span className="text-slate-500 text-[11px] block">Assigned Handler</span>
+                  <span className="font-bold text-emerald-800 truncate block">
+                    {submittedAssignment?.assignedEmployeeName
+                      ? `${submittedAssignment.departmentName || aiDepartmentName || 'Department'} ${submittedAssignment.areaId || 'Jurisdiction'} Field Officer`
+                      : 'Department Dispatch Queue'}
+                  </span>
+                </div>
+              </div>
+
+              {/* Multi-issue Tasks summary if secondary tasks created */}
+              {submittedAssignment?.tasks && submittedAssignment.tasks.length > 0 && (
+                <div className="pt-2 border-t border-slate-100">
+                  <span className="text-[11px] font-bold text-slate-600 block mb-1">
+                    Multi-Department Sub-Tasks Created:
+                  </span>
+                  <div className="space-y-1">
+                    {submittedAssignment.tasks.map((task: any, idx: number) => (
+                      <div key={idx} className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 text-[10px] flex items-center justify-between">
+                        <span className="font-semibold text-slate-800">
+                          {task.departmentId}: {task.title}
+                        </span>
+                        <span className="text-emerald-700 font-bold">
+                          {task.status || 'ASSIGNED'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
 
-            <div className="pt-4 flex flex-col sm:flex-row items-center justify-center gap-3">
+            <div className="text-xs text-slate-500 max-w-md mx-auto">
+              Your complaint has been validated and recorded. Field inspection and resolution progress will update on your citizen dashboard.
+            </div>
+
+            <div className="pt-2 flex flex-col sm:flex-row items-center justify-center gap-3">
               <button
                 type="button"
                 onClick={() => openProblemDetail(generatedProblemId)}
@@ -1891,6 +2176,7 @@ export const ReportWizard: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setGeneratedProblemId(null);
+                  setSubmittedAssignment(null);
                   setCurrentStep(1);
                   setProblemTitle('');
                   setProblemDescription('');
@@ -1913,6 +2199,15 @@ export const ReportWizard: React.FC = () => {
         onSupportExisting={handleSupportExisting}
         onSubmitAsNew={handleForceSubmitNew}
         onCancel={() => setIsDuplicateModalOpen(false)}
+      />
+
+      {/* Geo-Tagged Camera Modal for Citizen Field Evidence */}
+      <GeoTaggedCamera
+        isOpen={showGeoCamera}
+        onClose={() => setShowGeoCamera(false)}
+        onCapture={handleGeoCameraCapture}
+        title="Civic Ground Evidence Camera"
+        subtitle="Capture photo with WGS-84 GPS coordinates and reverse-geocoded location"
       />
     </div>
   );

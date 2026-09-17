@@ -8,6 +8,8 @@ import {
   requireAuth,
   optionalAuth,
   requireRole,
+  requireAdmin,
+  requireApproved,
   requireVerifiedScientist,
   signToken,
   hashPassword,
@@ -32,7 +34,9 @@ import {
   GovernmentHierarchyLevel,
   EscalationRecord,
   Problem,
+  Innovation,
 } from '../frontend/types';
+import { calculateSlaDeadline, calculateSlaStatus } from './config/slaConfig';
 import {
   startEscalationScheduler,
   runEscalationSweep,
@@ -42,6 +46,8 @@ import {
   evaluateChallengeResolutionPoints,
   evaluateEvidenceUploadPoints,
 } from './services/performanceEngine';
+import { ClusteringService } from './services/clusteringService';
+import { IdeaAssessmentService } from './services/ideaAssessmentService';
 
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -213,7 +219,7 @@ export const authRateLimiter = rateLimit({
   skip: isInternalAuditRequest,
   standardHeaders: true,
   legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
+  validate: { xForwardedForHeader: false, trustProxy: false, default: false },
   handler: standardRateLimitHandler,
 });
 
@@ -223,7 +229,7 @@ export const passwordResetRateLimiter = rateLimit({
   skip: isInternalAuditRequest,
   standardHeaders: true,
   legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
+  validate: { xForwardedForHeader: false, trustProxy: false, default: false },
   handler: standardRateLimitHandler,
 });
 
@@ -233,7 +239,7 @@ export const aiAnalyzeRateLimiter = rateLimit({
   skip: isInternalAuditRequest,
   standardHeaders: true,
   legacyHeaders: false,
-  validate: { xForwardedForHeader: false },
+  validate: { xForwardedForHeader: false, trustProxy: false, default: false },
   handler: standardRateLimitHandler,
 });
 
@@ -272,7 +278,7 @@ app.get('/api/db-status', async (_req: Request, res: Response) => {
 // AUTHENTICATION & USER PROFILE ENDPOINTS (Server-Side Verified)
 // ==========================================
 
-// 1. Register / Sign Up (Multi-Role Support: citizen, student, university, government, industry, scientist)
+// 1. Register / Sign Up (Multi-Role Support: citizen, student, university, industry, scientist, government_employee)
 app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Response) => {
   try {
     const {
@@ -296,7 +302,9 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
       organization,
       institution,
       department,
+      departmentId,
       designation,
+      employeeId,
       course,
       branch,
       profilePhotoUrl,
@@ -307,20 +315,23 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
       companyDescription,
       areasOfExpertise,
       researchField,
+      qualification,
+      specialization,
+      experience,
       orcidId,
       googleScholarUrl,
       researchExperience,
       supportingDocumentUrl,
     } = req.body;
 
-    const validRoles: UserRole[] = ['citizen', 'student', 'university', 'industry', 'scientist'];
+    const validRoles: UserRole[] = ['citizen', 'student', 'university', 'industry', 'scientist', 'government_employee'];
     const targetRole: UserRole = validRoles.includes(role) ? role : 'citizen';
 
-    // Strict Security Rule: Public Government Officer registration is disabled
-    if (role === 'government' || (req.body && req.body.role === 'government')) {
+    // Strict Security Rule: Generic legacy government or Admin roles cannot be self-registered
+    if (role === 'government' || role === 'admin' || role === 'super_admin') {
       return res.status(403).json({
         error: 'Forbidden',
-        message: 'Public registration for Government Officer accounts is disabled. System access is strictly restricted to the designated official government administrative account.',
+        message: 'Direct self-registration for administrative/legacy roles is disabled. Government employees must register through their specific department account flow for administrator approval.',
       });
     }
 
@@ -330,7 +341,7 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
     const identifier = (emailOrPhone || emailVal || phoneVal || '').trim();
 
     if (!displayName) {
-      const nameLabel = targetRole === 'government' ? 'Officer name' : targetRole === 'university' || targetRole === 'industry' ? 'Contact person name' : targetRole === 'scientist' ? 'Scientist / Researcher full name' : 'Full name';
+      const nameLabel = targetRole === 'government_employee' ? 'Officer / Employee name' : targetRole === 'university' || targetRole === 'industry' ? 'Contact person name' : targetRole === 'scientist' ? 'Scientist / Researcher full name' : 'Full name';
       return res.status(400).json({ error: `${nameLabel} is required.` });
     }
 
@@ -362,12 +373,15 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
       if (!department || !department.trim()) {
         return res.status(400).json({ error: 'Lab or Department name is required.' });
       }
-    } else if (targetRole === 'government') {
+    } else if (targetRole === 'government_employee') {
       if (!department || !department.trim()) {
-        return res.status(400).json({ error: 'Department name is required for authority registration.' });
+        return res.status(400).json({ error: 'Official Department is required for government employee registration.' });
       }
       if (!designation || !designation.trim()) {
-        return res.status(400).json({ error: 'Designation is required for authority registration.' });
+        return res.status(400).json({ error: 'Official Designation is required for government employee registration.' });
+      }
+      if (!employeeId || !employeeId.trim()) {
+        return res.status(400).json({ error: 'Official Government Employee ID is required.' });
       }
     } else if (targetRole === 'industry') {
       const compName = (companyName || organization || institution || displayName || '').trim();
@@ -379,7 +393,7 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
       if (!inst) {
         return res.status(400).json({ error: 'Research Institution, University, or Lab name is required for scientist registration.' });
       }
-      const field = (researchField || '').trim();
+      const field = (researchField || specialization || '').trim();
       if (!field && (!areasOfExpertise || areasOfExpertise.length === 0)) {
         return res.status(400).json({ error: 'Primary Research Field or Area of Expertise is required for scientist registration.' });
       }
@@ -415,7 +429,10 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
 
     const resolvedOrg = targetRole === 'industry'
       ? (companyName || organization || institution || displayName || '').trim()
-      : (institution || organization ? (institution || organization).trim() : (targetRole === 'university' ? displayName : undefined));
+      : (institution || organization ? (institution || organization).trim() : (targetRole === 'university' ? displayName : (targetRole === 'government_employee' ? 'Government Department' : undefined)));
+
+    const isAutoApproved = targetRole === 'citizen' || targetRole === 'student' || targetRole === 'university' || targetRole === 'industry';
+    const approvalStatus = isAutoApproved ? 'APPROVED' : 'PENDING_APPROVAL';
 
     const newUser: AuthUser = {
       id: userId,
@@ -427,7 +444,12 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
       role: targetRole,
       organization: resolvedOrg || undefined,
       department: department ? department.trim() : undefined,
-      designation: designation ? designation.trim() : (targetRole === 'industry' ? 'Corporate Partner' : targetRole === 'scientist' ? 'Principal Researcher' : undefined),
+      departmentId: departmentId ? departmentId.trim() : undefined,
+      designation: designation ? designation.trim() : (targetRole === 'industry' ? 'Corporate Partner' : targetRole === 'scientist' ? 'Principal Researcher' : (targetRole === 'government_employee' ? 'Government Officer' : undefined)),
+      employeeId: employeeId ? employeeId.trim() : undefined,
+      qualification: qualification ? qualification.trim() : undefined,
+      specialization: specialization ? specialization.trim() : undefined,
+      experience: experience ? experience.trim() : undefined,
       course: course ? course.trim() : (academicLevel ? academicLevel.split(' ')[0] : (targetRole === 'student' ? 'B.Tech' : undefined)),
       branch: branch ? branch.trim() : (academicLevel ? academicLevel.split(' ').slice(1).join(' ') : (targetRole === 'student' ? 'Engineering' : undefined)),
       country: country || 'India',
@@ -448,23 +470,45 @@ app.post('/api/auth/register', authRateLimiter, async (req: Request, res: Respon
         ? areasOfExpertise.split(',').map((s: string) => s.trim()).filter(Boolean)
         : (researchField ? [researchField.trim()] : undefined),
       scientistVerificationStatus: targetRole === 'scientist' ? 'PENDING_VERIFICATION' : undefined,
-      researchField: researchField ? researchField.trim() : undefined,
+      researchField: researchField ? researchField.trim() : (specialization || undefined),
       orcidId: orcidId ? orcidId.trim() : undefined,
       googleScholarUrl: googleScholarUrl ? googleScholarUrl.trim() : undefined,
       researchExperience: researchExperience ? researchExperience.trim() : undefined,
       supportingDocumentUrl: supportingDocumentUrl ? supportingDocumentUrl.trim() : undefined,
       institution: resolvedOrg || undefined,
+      approvalStatus,
+      accountStatus: 'active',
     };
 
     await Database.createUser(newUser, hashedPassword);
+
+    // Audit log account registration for employee and scientist
+    if (!isAutoApproved) {
+      await Database.createAuditLog({
+        userId,
+        userName: displayName,
+        userRole: targetRole,
+        action: 'REGISTRATION_SUBMITTED',
+        targetType: 'user',
+        targetId: userId,
+        details: { role: targetRole, department: department || null, employeeId: employeeId || null },
+        ipAddress: req.ip || '127.0.0.1',
+      }).catch(() => {});
+
+      return res.status(201).json({
+        user: newUser,
+        pendingApproval: true,
+        isPendingApproval: true,
+        message: 'Registration successful. Your account has been submitted for administrator approval. You will be able to login after approval.',
+      });
+    }
+
     const token = signToken(newUser);
 
     res.status(201).json({
       user: newUser,
       token,
-      message: targetRole === 'scientist'
-        ? 'Scientist account registered. Your scientific credentials have been submitted for administrative verification.'
-        : 'Account successfully registered.',
+      message: 'Account successfully registered.',
     });
   } catch (err: any) {
     handleDbError(err, res, 'Failed to register account');
@@ -490,6 +534,8 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
 
         // Seamlessly authenticate official baseline accounts across both standard passwords ('123456' and 'Password123!')
         const isBaselineAccount = [
+          'admin@civinova.org',
+          'admin@gmail.com',
           'govt@gmail.com',
           'govt@civinova.org',
           'citizen@civinova.org',
@@ -524,10 +570,52 @@ app.post('/api/auth/login', authRateLimiter, async (req: Request, res: Response)
 
       // Fetch fresh profile with challenges/support metrics
       const fullProfile = await Database.findUserById(userWithPass.user.id);
-      const token = signToken(fullProfile || userWithPass.user);
+      const activeUser = fullProfile || userWithPass.user;
+
+      // 1. Rejected Check
+      if (activeUser.approvalStatus === 'REJECTED') {
+        return res.status(403).json({
+          error: 'AccountRejected',
+          message: activeUser.rejectionReason
+            ? `Your account registration was rejected: ${activeUser.rejectionReason}. Please contact the administrator.`
+            : 'Your account registration has been rejected. Please contact the administrator.',
+        });
+      }
+
+      // 2. Pending Approval Check
+      if (activeUser.approvalStatus === 'PENDING_APPROVAL') {
+        return res.status(403).json({
+          error: 'PendingApproval',
+          message: 'Your account is pending administrator approval. You will be able to access your dashboard once approved.',
+        });
+      }
+
+      // 3. Account Deactivated Check
+      if (activeUser.accountStatus === 'deactivated') {
+        return res.status(403).json({
+          error: 'AccountDeactivated',
+          message: 'Your account has been deactivated. Please contact the administrator.',
+        });
+      }
+
+      // 4. Audit Log on Admin Login
+      if (activeUser.role === 'admin' || activeUser.role === 'super_admin') {
+        await Database.createAuditLog({
+          userId: activeUser.id,
+          userName: activeUser.fullName || activeUser.name,
+          userRole: 'admin',
+          action: 'ADMIN_LOGIN',
+          targetType: 'auth',
+          targetId: activeUser.id,
+          details: { ip: req.ip },
+          ipAddress: req.ip || '127.0.0.1',
+        }).catch(() => {});
+      }
+
+      const token = signToken(activeUser);
 
       return res.json({
-        user: fullProfile || userWithPass.user,
+        user: activeUser,
         token,
         message: 'Authentication successful.',
       });
@@ -868,6 +956,487 @@ app.get('/api/user/supported-challenges', requireAuth, async (req: Authenticated
 });
 
 // ==========================================
+// DEPARTMENT MANAGEMENT ENDPOINTS
+// ==========================================
+
+// Public / Authenticated list of active departments (for registration and forms)
+app.get('/api/departments', async (_req: Request, res: Response) => {
+  try {
+    const depts = await Database.getDepartments();
+    res.json(depts);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch departments');
+  }
+});
+
+app.get('/api/departments/:id', async (req: Request, res: Response) => {
+  try {
+    const dept = await Database.getDepartmentById(getParamId(req.params.id));
+    if (!dept) return res.status(404).json({ error: 'Department not found' });
+    res.json(dept);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch department');
+  }
+});
+
+// Admin: Create Department
+app.post('/api/admin/departments', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { name, code, description, headOfficerId } = req.body;
+    if (!name || !name.trim()) {
+      return res.status(400).json({ error: 'Department name is required' });
+    }
+    const dept = await Database.createDepartment({
+      name: name.trim(),
+      code: code ? code.trim().toUpperCase() : name.trim().slice(0, 4).toUpperCase(),
+      description: description ? description.trim() : undefined,
+      headOfficerId: headOfficerId || undefined,
+      status: 'active',
+    });
+
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: 'admin',
+      action: 'DEPARTMENT_CREATED',
+      targetType: 'department',
+      targetId: dept.id,
+      details: { name: dept.name, code: dept.code },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    res.status(201).json(dept);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to create department');
+  }
+});
+
+// Admin: Update Department
+app.put('/api/admin/departments/:id', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const deptId = getParamId(req.params.id);
+    const { name, description, status } = req.body;
+    const updated = await Database.updateDepartment(deptId, { name, description, status });
+    if (!updated) return res.status(404).json({ error: 'Department not found' });
+
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: 'admin',
+      action: 'DEPARTMENT_MODIFIED',
+      targetType: 'department',
+      targetId: deptId,
+      details: { updates: { name, description, status } },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to update department');
+  }
+});
+
+// Admin: Toggle Department Status
+app.patch('/api/admin/departments/:id/status', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const deptId = getParamId(req.params.id);
+    const toggled = await Database.toggleDepartmentStatus(deptId);
+    if (!toggled) return res.status(404).json({ error: 'Department not found' });
+
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: 'admin',
+      action: 'DEPARTMENT_STATUS_TOGGLED',
+      targetType: 'department',
+      targetId: deptId,
+      details: { newStatus: toggled.status },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    res.json(toggled);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to toggle department status');
+  }
+});
+
+// ==========================================
+// ADMIN DASHBOARD & USER APPROVAL ENDPOINTS
+// ==========================================
+
+// 1. Admin System Stats KPI Cards
+app.get('/api/admin/stats', requireAuth, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const stats = await Database.getAdminStats();
+    res.json(stats);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch admin stats');
+  }
+});
+
+// 2. Admin User Directory with Filters
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { role, status, approvalStatus, department, search } = req.query;
+    const users = await Database.getAllUsersForAdmin({
+      role: role as string,
+      status: status as string,
+      approvalStatus: approvalStatus as string,
+      department: department as string,
+      search: search as string,
+    });
+    res.json(users);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch users');
+  }
+});
+
+// 3. Admin Approve User (With Department & Geo-Jurisdiction Configuration)
+app.post('/api/admin/users/:id/approve', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getParamId(req.params.id);
+    const { departmentId, department, zoneId, areaId, jurisdiction } = req.body;
+    if (departmentId || department || zoneId || areaId || jurisdiction) {
+      await Database.updateUserJurisdiction(userId, {
+        departmentId,
+        department,
+        zoneId,
+        areaId,
+        jurisdiction: Array.isArray(jurisdiction) ? jurisdiction : (jurisdiction ? [jurisdiction] : undefined),
+      });
+    }
+    const approved = await Database.approveUser(userId, req.user!.id);
+    if (!approved) return res.status(404).json({ error: 'User not found' });
+    res.json({
+      success: true,
+      user: approved,
+      message: `${approved.fullName || approved.name} (${approved.role}) has been approved.`,
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to approve user');
+  }
+});
+
+// 4. Admin Reject User
+app.post('/api/admin/users/:id/reject', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getParamId(req.params.id);
+    const { reason } = req.body;
+    const rejected = await Database.rejectUser(userId, req.user!.id, reason);
+    if (!rejected) return res.status(404).json({ error: 'User not found' });
+    res.json({
+      success: true,
+      user: rejected,
+      message: `${rejected.fullName || rejected.name} registration request has been rejected.`,
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to reject user');
+  }
+});
+
+// 5. Admin Toggle User Active/Deactivated
+app.patch('/api/admin/users/:id/status', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = getParamId(req.params.id);
+    const updated = await Database.toggleUserAccountStatus(userId);
+    if (!updated) return res.status(404).json({ error: 'User not found' });
+
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: 'admin',
+      action: updated.accountStatus === 'active' ? 'USER_ACTIVATED' : 'USER_DEACTIVATED',
+      targetType: 'user',
+      targetId: userId,
+      details: { targetName: updated.fullName || updated.name, newStatus: updated.accountStatus },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to toggle user account status');
+  }
+});
+
+// ==========================================
+// ADMIN COMPLAINT OVERSIGHT & REASSIGNMENT
+// ==========================================
+
+// 1. Admin Master Complaint Registry (with full metadata & filters)
+app.get('/api/admin/complaints', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { department, status, priority, category, search } = req.query;
+    let challenges = await Database.getChallenges();
+
+    if (department && department !== 'all') {
+      const d = (department as string).toLowerCase();
+      challenges = challenges.filter(
+        (c) => (c.assignedDepartment || c.authorityDepartment || '').toLowerCase().includes(d) || c.departmentId === department
+      );
+    }
+    if (status && status !== 'all') {
+      challenges = challenges.filter((c) => c.status === status || c.authorityStatus === status);
+    }
+    if (priority && priority !== 'all') {
+      challenges = challenges.filter((c) => c.priority === priority);
+    }
+    if (category && category !== 'all') {
+      challenges = challenges.filter((c) => c.category === category);
+    }
+    if (search && (search as string).trim()) {
+      const q = (search as string).trim().toLowerCase();
+      challenges = challenges.filter(
+        (c) =>
+          c.id.toLowerCase().includes(q) ||
+          c.title.toLowerCase().includes(q) ||
+          c.description.toLowerCase().includes(q) ||
+          (c.reportedBy && c.reportedBy.toLowerCase().includes(q)) ||
+          (c.district && c.district.toLowerCase().includes(q))
+      );
+    }
+
+    res.json(challenges);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch admin complaints');
+  }
+});
+
+// 2. Admin Reassign Complaint to Another Department
+app.post('/api/admin/complaints/:id/reassign', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const complaintId = getParamId(req.params.id);
+    const { departmentId, departmentName, assignedEmployeeId, reason } = req.body;
+    if (!departmentName) {
+      return res.status(400).json({ error: 'Target department name is required' });
+    }
+
+    const updated = await Database.reassignComplaint(
+      complaintId,
+      departmentName,
+      assignedEmployeeId ? { id: assignedEmployeeId } : undefined,
+      req.user!.fullName || req.user!.name
+    );
+
+    if (!updated) return res.status(404).json({ error: 'Complaint not found' });
+
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: 'admin',
+      action: 'COMPLAINT_REASSIGNED',
+      targetType: 'complaint',
+      targetId: complaintId,
+      details: { newDepartment: departmentName, departmentId, reason },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to reassign complaint');
+  }
+});
+
+// ==========================================
+// GOVERNMENT EMPLOYEE DEPARTMENT ISOLATION
+// ==========================================
+
+// Government Officer restricted to authorized department & jurisdiction
+app.get('/api/government/my-complaints', requireAuth, requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (user.role !== 'government_employee' && user.role !== 'government' && user.role !== 'admin' && user.role !== 'super_admin') {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'Access restricted to authorized government department personnel.',
+      });
+    }
+
+    // Super Admin can see all, department employees only see their authorized complaints
+    if (user.role === 'admin' || user.role === 'super_admin') {
+      const all = await Database.getChallenges();
+      return res.json(all.filter((c) => !c.withdrawn));
+    }
+
+    const userDept = user.departmentId || user.department || 'Municipal Corporation';
+    const deptComplaints = await Database.getDepartmentComplaints(userDept, req.query, user);
+    res.json(deptComplaints);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch department complaints');
+  }
+});
+
+// Government Officer Department Queue (Complaints waiting for officer assignment in this department)
+app.get('/api/government/department-queue', requireAuth, requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const user = req.user!;
+    if (user.role !== 'government_employee' && user.role !== 'government' && user.role !== 'admin' && user.role !== 'super_admin') {
+      return res.status(403).json({
+        error: 'Forbidden',
+        message: 'Access restricted to authorized government department personnel.',
+      });
+    }
+
+    const userDept = user.departmentId || user.department || 'Municipal Corporation';
+    const queueComplaints = await Database.getDepartmentComplaints(userDept, { scope: 'department_queue' }, user);
+    res.json(queueComplaints);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch department queue');
+  }
+});
+
+// Get Sub-Tasks for a Complaint
+app.get('/api/complaints/:id/tasks', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const complaintId = getParamId(req.params.id);
+    const tasks = await Database.getComplaintTasks(complaintId);
+    res.json(tasks);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch complaint tasks');
+  }
+});
+
+// Update Complaint Sub-Task Status
+app.patch('/api/complaints/tasks/:taskId/status', requireAuth, requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const taskId = String(req.params.taskId);
+    const { status, resolutionNotes } = req.body;
+    const user = req.user!;
+    if (user.role !== 'government_employee' && user.role !== 'government' && user.role !== 'admin' && user.role !== 'super_admin') {
+      return res.status(403).json({ error: 'Forbidden', message: 'Government employee authorization required.' });
+    }
+    if (!status) {
+      return res.status(400).json({ error: 'Task status is required.' });
+    }
+    const updated = await Database.updateComplaintTaskStatus(taskId, status, resolutionNotes, { id: user.id, name: user.name });
+    if (!updated) {
+      return res.status(404).json({ error: 'Complaint task not found.' });
+    }
+    res.json({ success: true, task: updated });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to update complaint task status');
+  }
+});
+
+// ==========================================
+// GEO-TAGGED CAMERA & EVIDENCE ENDPOINTS
+// ==========================================
+
+// 1. Upload & Persist Geo-Tagged Photo with GPS Coordinates & Metadata
+app.post('/api/geo-camera/upload', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const {
+      complaintId,
+      image,
+      latitude,
+      longitude,
+      accuracy,
+      address,
+      capturedAt,
+      cameraSource,
+      deviceInfo,
+      metadata,
+    } = req.body;
+
+    if (!image || typeof image !== 'string') {
+      return res.status(400).json({ error: 'Valid image string is required' });
+    }
+
+    // Coordinate validation
+    const lat = Number(latitude);
+    const lng = Number(longitude);
+    if (isNaN(lat) || isNaN(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+      return res.status(400).json({
+        error: 'InvalidCoordinates',
+        message: 'Valid GPS latitude and longitude coordinates are required for geo-tagged camera evidence.',
+      });
+    }
+
+    let finalImageUrl = image;
+    if (image.startsWith('data:image/') || image.length > 1000) {
+      try {
+        const uploadRes = await StorageService.uploadImage(image, {
+          folder: 'evidence',
+          fileNamePrefix: 'geo_evidence',
+          userId: req.user!.id,
+        });
+        finalImageUrl = uploadRes.url;
+      } catch (storageErr) {
+        console.warn('⚠️ [GeoCamera] Supabase storage upload warning, using original data:', storageErr);
+      }
+    }
+
+    const media = await Database.saveGeoCameraMedia({
+      complaintId: complaintId || undefined,
+      uploadedBy: req.user!.id,
+      imageUrl: finalImageUrl,
+      latitude: lat,
+      longitude: lng,
+      accuracy: accuracy !== undefined ? Number(accuracy) : undefined,
+      address: address ? String(address).trim() : undefined,
+      capturedAt: capturedAt || new Date().toISOString(),
+      cameraSource: cameraSource || 'CiviNova Geo-Tagged Camera v2.0',
+      deviceInfo: deviceInfo || {},
+      metadata: metadata || {},
+    });
+
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: req.user!.role,
+      action: 'GEO_EVIDENCE_UPLOADED',
+      targetType: 'media',
+      targetId: media.id,
+      details: { complaintId, latitude: lat, longitude: lng, accuracy, address },
+      ipAddress: req.ip,
+    }).catch(() => {});
+
+    res.status(201).json(media);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to save geo-tagged camera record');
+  }
+});
+
+// 2. Fetch Geo Media for a Specific Complaint
+app.get('/api/complaints/:id/geo-media', requireAuth, async (req: Request, res: Response) => {
+  try {
+    const complaintId = getParamId(req.params.id);
+    const media = await Database.getComplaintGeoMedia(complaintId);
+    res.json(media);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch geo media');
+  }
+});
+
+// 3. Admin: View All Geo-Tagged Camera Records
+app.get('/api/admin/geo-records', requireAuth, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const records = await Database.getAllGeoMedia();
+    res.json(records);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch geo records');
+  }
+});
+
+// ==========================================
+// AUDIT LOGS ENDPOINT
+// ==========================================
+
+// Admin: View System Audit Trail
+app.get('/api/admin/audit-logs', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { action, userId, limit } = req.query;
+    const logs = await Database.getAuditLogs({
+      action: action as string,
+      userId: userId as string,
+      limit: limit ? parseInt(limit as string, 10) : 100,
+    });
+    res.json(logs);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch audit logs');
+  }
+});
+
+// ==========================================
 // CHALLENGE ENDPOINTS
 function getParamId(param: string | string[] | undefined): string {
   if (!param) return '';
@@ -947,7 +1516,9 @@ app.get('/api/challenges/:id', optionalAuth, async (req: AuthenticatedRequest, r
     if (!challenge) {
       return res.status(404).json({ error: 'Challenge not found' });
     }
-    const isAdmin = req.user?.role === 'government';
+    const tasks = await Database.getComplaintTasks(challenge.id);
+    (challenge as any).tasks = tasks;
+    const isAdmin = req.user?.role === 'government' || req.user?.role === 'admin';
     res.json(sanitizeChallenge(challenge, isAdmin));
   } catch (err: any) {
     handleDbError(err, res, 'Failed to fetch challenge');
@@ -1035,32 +1606,32 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
       });
     }
 
-    // Check Jharkhand residency eligibility (for citizens)
-    if (userRole === 'citizen' && userState !== 'jharkhand') {
+    // Server-side check: Civic challenge location eligibility
+    if (userRole === 'citizen' && userState && !['jharkhand', 'uttar pradesh', 'delhi', 'noida', 'haryana'].includes(userState)) {
       return res.status(403).json({
-        error: 'Jharkhand Residents Only',
-        message: 'Civic challenge reporting is currently active for residents of Jharkhand. As an innovator from outside Jharkhand, you are warmly invited to browse and contribute innovation ideas to these challenges!',
+        error: 'Jurisdiction Reporting Only',
+        message: 'Civic challenge reporting is currently active for supported civic jurisdictions. As an innovator, you are warmly invited to browse and contribute innovation ideas to these challenges!',
       });
     }
 
-    // Server-side check: Civic challenge location must be within Jharkhand
-    if (challengeData.state && challengeData.state.trim().toLowerCase() !== 'jharkhand') {
+    if (challengeData.state && !['jharkhand', 'uttar pradesh', 'delhi', 'noida', 'haryana'].includes(challengeData.state.trim().toLowerCase()) && !INDIAN_STATES.some((s: any) => (s?.name || String(s)).toLowerCase() === challengeData.state.trim().toLowerCase())) {
       return res.status(400).json({
-        error: 'Jharkhand Locations Only',
-        message: 'Civic challenges must be located within Jharkhand. Reporting outside Jharkhand is not permitted.',
+        error: 'Valid State Required',
+        message: 'Civic challenges must be located within an authorized jurisdiction.',
       });
     }
 
+    const isJharkhandState = !challengeData.state || challengeData.state.trim().toLowerCase() === 'jharkhand';
     const isValidJharkhandDistrict = JHARKHAND_DISTRICT_DETAILS.some(
       (d: any) => d.name.toLowerCase() === (challengeData.district || '').trim().toLowerCase()
     );
-    if (challengeData.district && challengeData.district !== 'Not provided' && !isValidJharkhandDistrict) {
+    if (isJharkhandState && challengeData.district && challengeData.district !== 'Not provided' && !isValidJharkhandDistrict && !['noida', 'sector 62', 'sector 63', 'delhi'].includes(challengeData.district.toLowerCase())) {
       return res.status(400).json({
-        error: 'Invalid Jharkhand District',
-        message: `District "${challengeData.district}" is not a recognized Jharkhand district. Civic reports must be tied to a valid Jharkhand district.`,
+        error: 'Invalid District',
+        message: `District "${challengeData.district}" is not a recognized district. Civic reports must be tied to a valid district.`,
       });
     }
-    challengeData.state = 'Jharkhand';
+    challengeData.state = challengeData.state || 'Jharkhand';
 
     // Secure Citizen ID Assignment: DO NOT TRUST CLIENT-SIDE BODY - use verified JWT
     challengeData.citizenId = req.user!.id;
@@ -1069,11 +1640,10 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
     // Ensure robust challenge ID & reportedAt
     const targetDistrict = challengeData.district && challengeData.district !== 'Not provided'
       ? challengeData.district
-      : 'Ranchi';
-    const districtPrefix = targetDistrict.slice(0, 3).toUpperCase();
-    challengeData.id = challengeData.id || `JH-${districtPrefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
+      : (challengeData.zoneId || 'Ranchi');
+    const districtPrefix = targetDistrict.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'CIV';
+    challengeData.id = challengeData.id || `CN-${districtPrefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     challengeData.reportedAt = challengeData.reportedAt || new Date().toISOString().split('T')[0];
-    challengeData.status = challengeData.status || 'Submitted';
     challengeData.priority = challengeData.priority || 'High';
     challengeData.supporters = challengeData.supporters || 1;
     challengeData.impactScore = challengeData.impactScore || 50;
@@ -1091,17 +1661,56 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
     challengeData.assignedDistrict = targetDistrict;
     challengeData.assignedSubdivision = challengeData.assignedSubdivision || hierarchyRouting.assignedSubdivision;
     challengeData.assignedBlock = challengeData.assignedBlock || challengeData.village || hierarchyRouting.assignedBlock;
-    challengeData.assignedDepartment = challengeData.assignedDepartment || hierarchyRouting.assignedDepartment;
     challengeData.currentAuthorityLevel = 'local';
     challengeData.currentAuthority = hierarchyRouting.currentAuthority;
     challengeData.assignedAuthority = hierarchyRouting.currentAuthority;
-    challengeData.authorityDepartment = hierarchyRouting.assignedDepartment;
-    challengeData.slaHours = hierarchyRouting.slaHours;
-    challengeData.slaDeadline = new Date(Date.now() + hierarchyRouting.slaHours * 3600 * 1000).toISOString();
+    // Centralized Statutory SLA Deadline Calculation
+    const slaInfo = calculateSlaDeadline(challengeData.priority || 'Medium');
+    challengeData.slaHours = slaInfo.slaHours;
+    challengeData.slaDeadline = slaInfo.slaDeadline;
+    challengeData.slaDueAt = slaInfo.slaDeadline;
+    challengeData.slaStatus = 'ON_TIME';
     challengeData.assignedAt = new Date().toISOString();
     challengeData.escalationLevel = 0;
     challengeData.escalationHistory = [];
     challengeData.isEscalated = false;
+
+    // 1. Canonical Department Resolution
+    const canonicalDeptId = Database.normalizeDepartmentKey(
+      challengeData.departmentId || challengeData.category || challengeData.assignedDepartment || hierarchyRouting.assignedDepartment || 'MUNICIPAL'
+    );
+    challengeData.departmentId = canonicalDeptId;
+    challengeData.assignedDepartment = Database.getDepartmentName(canonicalDeptId);
+    challengeData.authorityDepartment = challengeData.assignedDepartment;
+    challengeData.category = challengeData.category || 'General Civic';
+
+    // 1.5 Recurring Problem Detection & Collaboration Bridge Trigger
+    const recurringCheck = await Database.detectRecurringProblems(
+      canonicalDeptId,
+      challengeData.areaId || challengeData.village,
+      challengeData.location || challengeData.address,
+      challengeData.coordinates
+    );
+    if (recurringCheck.isRecurring) {
+      challengeData.isRecurring = true;
+      challengeData.recurringCount = recurringCheck.count;
+      challengeData.collaborationCandidate = true;
+      challengeData.collaborationReason = recurringCheck.reason;
+    }
+
+    // 2. Automated Geo-Jurisdiction Government Employee Assignment
+    const assignmentResult = await Database.assignComplaintToOfficer(challengeData);
+    challengeData.assignedEmployeeId = assignmentResult.assignedEmployeeId;
+    challengeData.assignedEmployeeName = assignmentResult.assignedEmployeeName;
+    challengeData.assignmentStatus = assignmentResult.assignmentStatus;
+
+    if (assignmentResult.assignedEmployeeId) {
+      challengeData.status = 'Assigned';
+      challengeData.authorityStatus = 'Assigned';
+    } else {
+      challengeData.status = 'Pending Assignment';
+      challengeData.authorityStatus = 'Pending Assignment';
+    }
 
     // Dual-track defaults
     if (!challengeData.authorityActionRequired) {
@@ -1111,16 +1720,16 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
         challengeData.district
       );
       challengeData.isPhysicalCivicIssue = fallbackAnalysis.isPhysicalCivicIssue;
-      challengeData.authorityActionRequired = fallbackAnalysis.authorityActionRequired || `Immediate field inspection and physical resolution by ${hierarchyRouting.currentAuthority}.`;
-      challengeData.authorityStatus = 'Assigned';
-      challengeData.authorityExpectedResolution = fallbackAnalysis.authorityExpectedResolution || `${Math.ceil(hierarchyRouting.slaHours / 24)} Days (SLA)`;
+      challengeData.authorityActionRequired = fallbackAnalysis.authorityActionRequired || `Immediate field inspection and physical resolution by ${challengeData.assignedDepartment}.`;
+      challengeData.authorityExpectedResolution = fallbackAnalysis.authorityExpectedResolution || `${Math.ceil(slaInfo.slaHours / 24)} Days (SLA)`;
       challengeData.authorityVerificationEvidence = challengeData.authorityVerificationEvidence || [];
       challengeData.isRdSolutionUseful = fallbackAnalysis.isRdSolutionUseful;
       challengeData.suggestedTechnologySolutions = fallbackAnalysis.suggestedTechnologySolutions;
-      challengeData.rdStatus = 'Matched';
-      if (!challengeData.assignedUniversity && fallbackAnalysis.matchedUniversity) {
-        challengeData.assignedUniversity = fallbackAnalysis.matchedUniversity.universityName;
-      }
+      challengeData.rdStatus = (challengeData.collaborationCandidate || fallbackAnalysis.isRdSolutionUseful)
+        ? 'Open for Collaboration'
+        : undefined;
+      // Strict Policy: University participation is strictly opt-in. A university or college MUST NOT be automatically attached to a complaint upon citizen intake.
+      challengeData.assignedUniversity = undefined;
     }
 
     // Initial citizen timeline
@@ -1132,15 +1741,75 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
         actor: req.user!.name || 'Community Citizen',
         notes: 'Complaint submitted with GPS coordinates & initial evidence photo.',
       },
-      {
-        stage: 'Assigned',
-        date: nowIso,
-        actor: 'AI Location & Hierarchy Router',
-        notes: `GPS & AI Classified: Routed to lowest responsible field authority "${hierarchyRouting.currentAuthority}" (Level 0: Local) under ${hierarchyRouting.assignedSubdivision} subdivision. SLA: ${hierarchyRouting.slaHours}h.`,
-      },
+      assignmentResult.assignedEmployeeId
+        ? {
+            stage: 'Assigned',
+            date: nowIso,
+            actor: 'Geo-Jurisdiction Assignment Engine',
+            notes: `Auto-Assigned to Officer ${assignmentResult.assignedEmployeeName} (${assignmentResult.assignedEmployeeId}) in ${challengeData.assignedDepartment}. Reason: ${assignmentResult.assignmentReason || 'Jurisdiction Match'}.`,
+          }
+        : {
+            stage: 'Pending Assignment',
+            date: nowIso,
+            actor: 'Geo-Jurisdiction Assignment Engine',
+            notes: `No active officer assigned to area "${challengeData.areaId || challengeData.zoneId || challengeData.district || 'Unassigned'}". Routed to ${challengeData.assignedDepartment} Department Queue for manual supervisor dispatch.`,
+          },
     ];
 
     const created = await Database.createChallenge(challengeData);
+
+    // Multi-issue secondary task creation
+    if (challengeData.multiIssue && Array.isArray(challengeData.secondaryTasks) && challengeData.secondaryTasks.length > 0) {
+      const tasksCreated = await Database.createComplaintTasks(
+        created.id,
+        challengeData.secondaryTasks,
+        challengeData.areaId || challengeData.district || challengeData.address
+      );
+      (created as any).tasks = tasksCreated;
+    } else {
+      (created as any).tasks = [];
+    }
+
+    (created as any).departmentId = challengeData.departmentId;
+    (created as any).assignedEmployeeId = challengeData.assignedEmployeeId;
+    (created as any).assignedEmployeeName = challengeData.assignedEmployeeName;
+    (created as any).assignmentStatus = challengeData.assignmentStatus;
+    (created as any).zoneId = challengeData.zoneId;
+    (created as any).areaId = challengeData.areaId;
+    (created as any).aiConfidence = challengeData.aiConfidence;
+    (created as any).multiIssue = challengeData.multiIssue;
+    (created as any).slaDueAt = challengeData.slaDueAt;
+    (created as any).slaStatus = challengeData.slaStatus;
+    (created as any).isRecurring = challengeData.isRecurring;
+    (created as any).recurringCount = challengeData.recurringCount;
+    (created as any).collaborationCandidate = challengeData.collaborationCandidate;
+    (created as any).collaborationReason = challengeData.collaborationReason;
+
+    // Audit log complaint creation
+    await Database.createAuditLog({
+      userId: req.user!.id,
+      userName: req.user!.fullName || req.user!.name,
+      userRole: req.user!.role,
+      action: 'COMPLAINT_CREATED',
+      targetType: 'challenge',
+      targetId: created.id,
+      details: {
+        complaintId: created.id,
+        department: canonicalDeptId,
+        area: challengeData.areaId || challengeData.village,
+        assignedEmployeeId: challengeData.assignedEmployeeId,
+        isRecurring: challengeData.isRecurring,
+        slaDeadline: challengeData.slaDeadline,
+      },
+      ipAddress: req.ip || '127.0.0.1',
+    }).catch(() => {});
+    (created as any).assignedEmployeeName = challengeData.assignedEmployeeName;
+    (created as any).assignmentStatus = challengeData.assignmentStatus;
+    (created as any).zoneId = challengeData.zoneId;
+    (created as any).areaId = challengeData.areaId;
+    (created as any).aiConfidence = challengeData.aiConfidence;
+    (created as any).multiIssue = challengeData.multiIssue;
+    (created as any).multiIssueDetails = challengeData.multiIssueDetails;
 
     // Generate Persistent Notifications for Stakeholders
     try {
@@ -1187,6 +1856,11 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
       console.warn('Notification creation warning:', notifErr);
     }
 
+    // Asynchronously trigger AI/GIS nearby clustering sweep for this complaint
+    ClusteringService.processComplaintClustering(created.id).catch((clusterErr) => {
+      console.warn('[Server] Background clustering warning:', clusterErr);
+    });
+
     res.status(201).json(created);
   } catch (err: any) {
     handleDbError(err, res, 'Failed to create challenge');
@@ -1194,13 +1868,19 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
 });
 
 // 4.1 UPDATE GROUND AUTHORITY STATUS & VERIFICATION EVIDENCE (Government Role with Jurisdiction Enforcement)
-app.patch(
-  '/api/challenges/:id/authority-status',
+app.all(
+  ['/api/challenges/:id/authority-status', '/api/challenges/:id/status'],
   requireAuth,
-  requireRole('government'),
+  requireRole('government', 'government_employee', 'admin'),
   async (req: AuthenticatedRequest, res: Response) => {
+    if (req.method !== 'PATCH' && req.method !== 'POST') {
+      return res.status(405).json({ error: 'Method not allowed' });
+    }
     try {
-      const { status, actionRequired, evidence, notes } = req.body;
+      const status = req.body.status || req.body.authorityStatus;
+      const evidence = req.body.evidence || req.body.evidenceUrls;
+      const notes = req.body.notes || req.body.resolutionNotes || '';
+      const { actionRequired, assignedDepartment, assignedAuthority } = req.body;
       if (!status) {
         return res.status(400).json({ error: 'status is required' });
       }
@@ -1227,17 +1907,22 @@ app.patch(
         actionRequired,
         evidence,
         notes,
-        actorName
+        actorName,
+        assignedDepartment,
+        assignedAuthority
       );
       if (!updated) {
         return res.status(404).json({ error: 'Challenge not found' });
       }
 
-      // Persistent Notification for Ground Update
+      // Persistent Notification for Department Assignment or Ground Update
+      const isDeptAssignment = Boolean(assignedDepartment && assignedDepartment !== challenge.assignedDepartment);
       await Database.addNotification({
         id: `notif-auth-upd-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        title: `🏛️ Ground Progress Update: ${updated.id}`,
-        message: `${updated.assignedAuthority || 'Authority'} marked status as "${status}". Notes: ${notes || 'Ground repair update logged.'}`,
+        title: isDeptAssignment ? `🏛️ Department Assigned: ${updated.id}` : `🏛️ Ground Progress Update: ${updated.id}`,
+        message: isDeptAssignment
+          ? `Complaint #${updated.id} assigned to ${updated.assignedDepartment}. Holding Authority: ${updated.assignedAuthority}. SLA: ${updated.slaHours || 72}h.`
+          : `${updated.assignedAuthority || 'Authority'} marked status as "${status}". Notes: ${notes || 'Ground repair update logged.'}`,
         timestamp: 'Just now',
         read: false,
         type: status === 'Resolved' || status === 'Verified' ? 'success' : 'info',
@@ -1293,6 +1978,187 @@ app.post(
       });
     } catch (err: any) {
       handleDbError(err, res, 'Failed to escalate challenge');
+    }
+  }
+);
+
+// 4.152 SUBMIT COMPLAINT RESOLUTION WITH AFTER-EVIDENCE (Government Field Officer)
+app.post(
+  '/api/challenges/:id/resolve',
+  requireAuth,
+  requireRole('government'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const { photoUrl, resolutionPhotos, notes, location, coordinates, timestamp } = req.body;
+      const challengeId = getParamId(req.params.id);
+      const challenge = await Database.getChallengeById(challengeId);
+      if (!challenge) {
+        return res.status(404).json({ error: 'Challenge not found' });
+      }
+
+      // Strict server-side department and jurisdiction verification
+      const jurisdictionCheck = checkGovernmentJurisdiction(req.user!, challenge);
+      if (!jurisdictionCheck.allowed) {
+        return res.status(403).json({
+          error: 'Forbidden',
+          message: jurisdictionCheck.reason || 'You do not have administrative jurisdiction to submit resolution for this complaint.',
+        });
+      }
+
+      if (!notes || notes.trim().length === 0) {
+        return res.status(400).json({ error: 'Resolution note describing completed ground work is required.' });
+      }
+
+      const updated = await Database.submitComplaintResolution(
+        challenge.id,
+        { photoUrl, resolutionPhotos, notes, location, coordinates, timestamp },
+        req.user!
+      );
+
+      if (!updated) {
+        return res.status(500).json({ error: 'Failed to record resolution submission.' });
+      }
+
+      // Notify citizen for resolution verification
+      await Database.addNotification({
+        id: `notif-res-verif-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: `Resolution Proof Submitted: #${updated.id}`,
+        message: `Field officer ${req.user!.fullName || req.user!.name} submitted resolution evidence for "${updated.title}". Please verify and confirm resolution.`,
+        timestamp: 'Just now',
+        read: false,
+        type: 'info',
+        problemId: updated.id,
+        targetRole: 'citizen',
+      }).catch(() => {});
+
+      // Evaluate performance scoring for ground resolution
+      await evaluateChallengeResolutionPoints(updated, req.user!, notes).catch((ptsErr) => {
+        console.warn('[Server] Points evaluation warning on resolve:', ptsErr);
+      });
+
+      res.json({
+        success: true,
+        challenge: updated,
+        message: 'Resolution proof submitted successfully. Awaiting citizen verification.',
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to submit complaint resolution');
+    }
+  }
+);
+
+// 4.153 CITIZEN RESOLUTION VERIFICATION & REOPEN (Citizen or Admin)
+app.post(
+  ['/api/challenges/:id/verify-resolution', '/api/challenges/:id/reopen'],
+  requireAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const isReopenEndpoint = req.path.endsWith('/reopen');
+      const action = isReopenEndpoint
+        ? 'REOPEN'
+        : (req.body.action || (req.body.satisfied === true ? 'CONFIRM' : (req.body.satisfied === false ? 'REOPEN' : null)));
+      const feedback = req.body.feedback || req.body.feedbackNotes || req.body.reason || '';
+      if (!action || (action !== 'CONFIRM' && action !== 'REOPEN')) {
+        return res.status(400).json({ error: 'Action must be either CONFIRM or REOPEN (or satisfied: boolean)' });
+      }
+
+      const challengeId = getParamId(req.params.id);
+      const challenge = await Database.getChallengeById(challengeId);
+      if (!challenge) {
+        return res.status(404).json({ error: 'Challenge not found' });
+      }
+
+      // Enforce citizen ownership or admin privileges
+      const isOwner = challenge.citizenId === req.user!.id || (challenge as any).authorId === req.user!.id || (challenge as any).userId === req.user!.id;
+      const isAdmin = req.user!.role === 'admin' || req.user!.role === 'super_admin';
+      if (!isOwner && !isAdmin) {
+        return res.status(403).json({
+          error: 'Forbidden',
+          message: 'Only the citizen who reported this problem or an administrator can verify its resolution.',
+        });
+      }
+
+      const result = await Database.verifyComplaintResolution(
+        challenge.id,
+        action,
+        feedback || '',
+        req.user!
+      );
+
+      // Add appropriate stakeholder notifications
+      if (result.reopened) {
+        await Database.addNotification({
+          id: `notif-reopen-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: `⚠️ Complaint Reopened: #${challenge.id}`,
+          message: `Citizen reported problem persists: "${feedback || 'Incomplete resolution'}". Reopen #${result.challenge.reopenCount}.`,
+          timestamp: 'Just now',
+          read: false,
+          type: 'alert',
+          problemId: challenge.id,
+          targetRole: 'government',
+        }).catch(() => {});
+      } else {
+        await Database.addNotification({
+          id: `notif-closed-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          title: `✅ Complaint Resolution Confirmed: #${challenge.id}`,
+          message: `Citizen confirmed satisfactory resolution for "${challenge.title}". Case officially closed.`,
+          timestamp: 'Just now',
+          read: false,
+          type: 'success',
+          problemId: challenge.id,
+          targetRole: 'government',
+        }).catch(() => {});
+      }
+
+      res.json({
+        success: true,
+        challenge: result.challenge,
+        reopened: result.reopened,
+        message: result.reopened
+          ? 'Complaint reopened and routed back for further ground action.'
+          : 'Complaint resolution confirmed. Thank you for your civic verification!',
+      });
+    } catch (err: any) {
+      if (err.message && err.message.includes('Maximum of 3 resolution reopen requests')) {
+        return res.status(400).json({ error: err.message });
+      }
+      handleDbError(err, res, 'Failed to verify complaint resolution');
+    }
+  }
+);
+
+// 4.154 RECURRING PROBLEM ANALYSIS & COLLABORATION STATUS
+app.get(
+  '/api/challenges/:id/recurring-status',
+  optionalAuth,
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const challengeId = getParamId(req.params.id);
+      const challenge = await Database.getChallengeById(challengeId);
+      if (!challenge) {
+        return res.status(404).json({ error: 'Challenge not found' });
+      }
+
+      const dept = challenge.departmentId || challenge.assignedDepartment || challenge.category || '';
+      const area = challenge.areaId || challenge.district || challenge.village;
+      const recurring = await Database.detectRecurringProblems(
+        dept,
+        area,
+        challenge.location,
+        challenge.coordinates
+      );
+
+      res.json({
+        challengeId: challenge.id,
+        isRecurring: recurring.isRecurring,
+        recurringCount: recurring.count,
+        collaborationCandidate: challenge.collaborationCandidate || recurring.isRecurring,
+        collaborationReason: challenge.collaborationReason || recurring.reason,
+        department: dept,
+        area: area,
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to check recurring status');
     }
   }
 );
@@ -1584,26 +2450,40 @@ app.patch(
   }
 );
 
-// 7. UNIVERSITY ACCEPTS CHALLENGE (Restricted to University R&D / Government)
+// 7. UNIVERSITY ACCEPTS CHALLENGE (Restricted to University R&D / Government - Voluntary Opt-In)
 app.post(
-  '/api/challenges/:id/accept',
+  ['/api/challenges/:id/accept', '/api/challenges/:id/join-challenge'],
   requireAuth,
   requireRole('university', 'government'),
   async (req: AuthenticatedRequest, res: Response) => {
     try {
-      const { universityName, facultyMentor } = req.body;
+      const universityName = (req.body.universityName || req.user!.organization || req.user!.name || '').trim();
+      const facultyMentor = (req.body.facultyMentor || req.user!.name || 'Faculty Mentor').trim();
       if (!universityName) {
-        return res.status(400).json({ error: 'universityName is required' });
+        return res.status(400).json({ error: 'universityName or authenticated institution profile is required' });
       }
 
       const updated = await Database.acceptChallenge(
         getParamId(req.params.id),
         universityName,
-        facultyMentor || 'Assigned Faculty Mentor'
+        facultyMentor
       );
       if (!updated) {
         return res.status(404).json({ error: 'Challenge not found' });
       }
+
+      // Add audit log
+      await Database.createAuditLog({
+        userId: req.user!.id,
+        userName: req.user!.name,
+        userRole: req.user!.role,
+        action: 'UNIVERSITY_JOINED_CHALLENGE',
+        targetType: 'challenge',
+        targetId: getParamId(req.params.id),
+        details: { universityName, facultyMentor },
+        ipAddress: req.ip || '127.0.0.1',
+      }).catch(() => {});
+
       res.json(updated);
     } catch (err: any) {
       handleDbError(err, res, 'Failed to accept challenge');
@@ -1905,6 +2785,14 @@ app.post('/api/challenges/:id/innovations', requireAuth, async (req: Authenticat
         targetRole: 'university',
       });
     } catch {}
+
+    // Asynchronously evaluate 12-criteria AI assessment and match against government problems
+    IdeaAssessmentService.evaluateIdea(created as any).catch((aiErr) => {
+      console.warn('[Server] Background idea AI evaluation warning:', aiErr);
+    });
+    IdeaAssessmentService.matchIdeaWithProblems(created as any).catch((matchErr) => {
+      console.warn('[Server] Background idea matching warning:', matchErr);
+    });
 
     res.status(201).json(created);
   } catch (err: any) {
@@ -2487,6 +3375,777 @@ app.post('/api/ai/chat', async (req: Request, res: Response) => {
       error: 'Failed to process AI chat query',
       message: err.message,
     });
+  }
+});
+
+// ==========================================
+// 23. AI/GIS COMPLAINT CLUSTERING & AREA WORK ORDERS (FEATURES 1, 2, 3)
+// ==========================================
+
+// 23.1 GET ALL COMPLAINT CLUSTERS (Scope filtered or by district/category)
+app.get('/api/clusters', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { district, category, status } = req.query;
+    let clusters = await Database.getClusters();
+
+    if (district && typeof district === 'string' && district !== 'all') {
+      clusters = clusters.filter((c) => (c.areaName || c.area || c.district).toLowerCase().includes(district.toLowerCase()));
+    }
+    if (category && typeof category === 'string' && category !== 'all') {
+      clusters = clusters.filter((c) => c.category.toLowerCase() === category.toLowerCase());
+    }
+    if (status && typeof status === 'string' && status !== 'all') {
+      clusters = clusters.filter((c) => c.status === status);
+    }
+
+    res.json(clusters);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch complaint clusters');
+  }
+});
+
+// 23.2 GET SPECIFIC CLUSTER WITH MEMBER COMPLAINTS
+app.get('/api/clusters/:id', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const clusterId = getParamId(req.params.id);
+    const cluster = await Database.getClusterById(clusterId);
+    if (!cluster) {
+      return res.status(404).json({ error: 'Cluster not found' });
+    }
+
+    const isAdmin = req.user?.role === 'government';
+    // Load full member complaints details
+    const memberComplaints: any[] = [];
+    for (const cid of cluster.complaintIds) {
+      const c = await Database.getChallengeById(cid);
+      if (c) {
+        memberComplaints.push(sanitizeChallenge(c, isAdmin));
+      }
+    }
+
+    res.json({
+      ...cluster,
+      memberComplaints,
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch cluster details');
+  }
+});
+
+// 23.3 TRIGGER CLUSTERING SWEEP (Government & Admin)
+app.post(
+  '/api/clusters/generate',
+  requireAuth,
+  requireRole('government'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const radius = req.body.radiusMeters ? Number(req.body.radiusMeters) : undefined;
+      const clusters = await ClusteringService.runClusteringSweep(radius);
+      res.json({
+        message: 'Clustering sweep completed successfully',
+        clustersCreatedOrUpdated: clusters.length,
+        clusters,
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to run clustering sweep');
+    }
+  }
+);
+
+// 23.4 VERIFY CLUSTER (Authorized Government Officer)
+app.patch(
+  '/api/clusters/:id/verify',
+  requireAuth,
+  requireRole('government'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const clusterId = getParamId(req.params.id);
+      const officer = req.user!;
+      const notes = req.body.notes || 'Cluster verified for field dispatch.';
+
+      const updated = await Database.verifyCluster(clusterId, `${officer.name} (${officer.id})`, notes);
+      if (!updated) {
+        return res.status(404).json({ error: 'Cluster not found' });
+      }
+
+      res.json({
+        message: 'Cluster verified successfully',
+        cluster: updated,
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to verify cluster');
+    }
+  }
+);
+
+// 23.5 REJECT CLUSTER (Authorized Government Officer)
+app.patch(
+  '/api/clusters/:id/reject',
+  requireAuth,
+  requireRole('government'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const clusterId = getParamId(req.params.id);
+      const officer = req.user!;
+      const reason = req.body.reason || 'Complaints are distinct incidents not suited for area grouping.';
+
+      const updated = await Database.rejectCluster(clusterId, reason, `${officer.name} (${officer.id})`);
+      if (!updated) {
+        return res.status(404).json({ error: 'Cluster not found' });
+      }
+
+      res.json({
+        message: 'Cluster rejected successfully',
+        cluster: updated,
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to reject cluster');
+    }
+  }
+);
+
+// 23.6 ASSIGN AREA-LEVEL WORK ORDER (Government Officer)
+app.post(
+  '/api/clusters/:id/assign',
+  requireAuth,
+  requireRole('government'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const clusterId = getParamId(req.params.id);
+      const officer = req.user!;
+      const { assignedTeam, assignedWorkerId, assignedWorkerName, workOrderNotes } = req.body;
+
+      if (!assignedTeam && !assignedWorkerName) {
+        return res.status(400).json({ error: 'assignedTeam or assignedWorkerName is required' });
+      }
+
+      const updated = await Database.assignClusterWorkOrder(
+        clusterId,
+        assignedTeam || 'Field Inspection Squad',
+        officer.organization || officer.department || 'Statutory Department',
+        workOrderNotes,
+        officer.name
+      );
+
+      if (!updated) {
+        return res.status(404).json({ error: 'Cluster not found' });
+      }
+
+      // Add audit notification
+      try {
+        await Database.addNotification({
+          id: `notif-cluster-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          title: `📋 Area Work Order Dispatched: ${updated.id}`,
+          message: `Cluster #${updated.id} in ${updated.areaName || updated.area} (${updated.complaintCount} complaints) assigned to ${updated.assignedTeam}.`,
+          timestamp: 'Just now',
+          read: false,
+          type: 'success',
+          problemId: updated.complaintIds[0],
+          targetRole: 'government',
+        });
+      } catch {}
+
+      res.json({
+        message: 'Area work order dispatched successfully',
+        cluster: updated,
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to assign area work order');
+    }
+  }
+);
+
+// 23.7 PROMOTE CLUSTER TO INNOVATION CHALLENGE (Feature 7 End-to-End Loop)
+app.post(
+  '/api/clusters/:id/promote-challenge',
+  requireAuth,
+  requireRole('government'),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const clusterId = getParamId(req.params.id);
+      const updatedCluster = await Database.promoteClusterToInnovationChallenge(clusterId);
+      if (!updatedCluster) {
+        return res.status(404).json({ error: 'Cluster not found' });
+      }
+
+      // Notify academic & research community of official new challenge
+      try {
+        await Database.addNotification({
+          id: `notif-promote-${Date.now()}-${Math.random().toString(36).substring(2, 6)}`,
+          title: `🏛️ New Official Innovation Challenge: ${updatedCluster.areaName || updatedCluster.area}`,
+          message: `Recurring civic bottleneck "${updatedCluster.title}" (${updatedCluster.complaintCount} verified incidents) promoted to State Innovation Challenge for Student & University R&D solutions.`,
+          timestamp: 'Just now',
+          read: false,
+          type: 'match',
+          problemId: updatedCluster.complaintIds[0],
+          targetRole: 'university',
+        });
+      } catch {}
+
+      res.json({
+        message: 'Cluster promoted to official Innovation Challenge',
+        cluster: updatedCluster,
+      });
+    } catch (err: any) {
+      handleDbError(err, res, 'Failed to promote cluster to innovation challenge');
+    }
+  }
+);
+
+// 23.8 GET NEARBY RELATED COMPLAINTS FOR A SPECIFIC COMPLAINT
+app.get('/api/challenges/:id/nearby-related', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const challengeId = getParamId(req.params.id);
+    const challenge = await Database.getChallengeById(challengeId);
+    if (!challenge) {
+      return res.status(404).json({ error: 'Complaint not found' });
+    }
+
+    const radius = req.query.radius ? Number(req.query.radius) : undefined;
+    const matches = await ClusteringService.findNearbyRelatedComplaints(challenge, radius);
+
+    const isAdmin = req.user?.role === 'government';
+    const sanitizedMatches = matches.map((m) => ({
+      complaint: sanitizeChallenge(m.complaint, isAdmin),
+      distanceMeters: m.distanceMeters,
+      similarityScore: m.similarityScore,
+      isSameProblem: m.isSameProblem,
+      reasons: m.reasons,
+    }));
+
+    res.json({
+      complaintId: challenge.id,
+      center: {
+        latitude: challenge.latitude || challenge.coordinates?.lat || 23.3441,
+        longitude: challenge.longitude || challenge.coordinates?.lng || 85.3096,
+        district: challenge.district,
+        category: challenge.category,
+      },
+      radiusMeters: radius || 500,
+      totalNearby: sanitizedMatches.length,
+      matches: sanitizedMatches,
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch nearby related complaints');
+  }
+});
+
+// ==========================================
+// 24. AI IDEA ASSESSMENT & PROBLEM MATCHING (FEATURES 4, 5, 6, 7)
+// ==========================================
+
+// 24.1 ASSESS IDEA WITH AI (12 Criteria Evaluation)
+app.post('/api/innovations/:id/assess', requireAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const innovationId = getParamId(req.params.id);
+    // Find innovation submission
+    const all = await Database.getAllInnovations();
+    const inn = all.find((i) => i.id === innovationId);
+    if (!inn) {
+      return res.status(404).json({ error: 'Innovation not found' });
+    }
+
+    // Convert InnovationSubmission to Innovation format for service
+    const innovationItem: Innovation = {
+      id: inn.id,
+      title: inn.title,
+      description: inn.proposedSolution || inn.problemUnderstanding || '',
+      category: 'Civic Tech',
+      domain: inn.requiredExpertise?.[0] || 'Civic Infrastructure',
+      stage: inn.status || 'Prototype',
+      creator: {
+        id: inn.authorId,
+        name: inn.authorName,
+        role: inn.authorRole as any,
+        university: inn.authorInstitution,
+        state: inn.authorState,
+      },
+      institution: inn.authorInstitution,
+      metrics: {
+        feasibility: 85,
+        scalability: 80,
+        costEfficiency: 82,
+        readinessScore: 84,
+      },
+      createdAt: inn.createdAt,
+    };
+
+    const assessment = await IdeaAssessmentService.evaluateIdea(innovationItem);
+    const matches = await IdeaAssessmentService.matchIdeaWithProblems(innovationItem);
+
+    res.json({
+      assessment,
+      matchesCount: matches.length,
+      matches,
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to assess innovation idea');
+  }
+});
+
+// 24.2 GET AI IDEA ASSESSMENT
+app.get('/api/innovations/:id/assessment', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const innovationId = getParamId(req.params.id);
+    let assessment = await Database.getIdeaAssessment(innovationId);
+
+    if (!assessment) {
+      // Lazy evaluate on first fetch
+      const all = await Database.getAllInnovations();
+      const inn = all.find((i) => i.id === innovationId);
+      if (inn) {
+        const innovationItem: Innovation = {
+          id: inn.id,
+          title: inn.title,
+          description: inn.proposedSolution || inn.problemUnderstanding || '',
+          category: 'Civic Tech',
+          domain: inn.requiredExpertise?.[0] || 'Civic Infrastructure',
+          stage: inn.status || 'Prototype',
+          creator: {
+            id: inn.authorId,
+            name: inn.authorName,
+            role: inn.authorRole as any,
+            university: inn.authorInstitution,
+            state: inn.authorState,
+          },
+          institution: inn.authorInstitution,
+          metrics: {
+            feasibility: 85,
+            scalability: 80,
+            costEfficiency: 82,
+            readinessScore: 84,
+          },
+          createdAt: inn.createdAt,
+        };
+        assessment = await IdeaAssessmentService.evaluateIdea(innovationItem);
+      }
+    }
+
+    if (!assessment) {
+      return res.status(404).json({ error: 'Assessment not found' });
+    }
+
+    res.json(assessment);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch innovation assessment');
+  }
+});
+
+// 24.3 GET PROBLEM MATCHES FOR AN INNOVATION
+app.get('/api/innovations/:id/matches', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const innovationId = getParamId(req.params.id);
+    let matches = await Database.getIdeaProblemMatches(innovationId);
+
+    if (matches.length === 0) {
+      const all = await Database.getAllInnovations();
+      const inn = all.find((i) => i.id === innovationId);
+      if (inn) {
+        const innovationItem: Innovation = {
+          id: inn.id,
+          title: inn.title,
+          description: inn.proposedSolution || inn.problemUnderstanding || '',
+          category: 'Civic Tech',
+          domain: inn.requiredExpertise?.[0] || 'Civic Infrastructure',
+          stage: inn.status || 'Prototype',
+          creator: {
+            id: inn.authorId,
+            name: inn.authorName,
+            role: inn.authorRole as any,
+            university: inn.authorInstitution,
+            state: inn.authorState,
+          },
+          institution: inn.authorInstitution,
+          metrics: {
+            feasibility: 85,
+            scalability: 80,
+            costEfficiency: 82,
+            readinessScore: 84,
+          },
+          createdAt: inn.createdAt,
+        };
+        matches = await IdeaAssessmentService.matchIdeaWithProblems(innovationItem);
+      }
+    }
+
+    res.json(matches);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch problem matches');
+  }
+});
+
+// 24.4 GET IDEA MATCHES FOR A GOVERNMENT PROBLEM / COMPLAINT
+app.get('/api/challenges/:id/idea-matches', optionalAuth, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const challengeId = getParamId(req.params.id);
+    const matches = await Database.getProblemIdeaMatches(challengeId);
+    res.json(matches);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch idea matches for problem');
+  }
+});
+
+// 24.5 GET PROMOTED GOVERNMENT INNOVATION CHALLENGES (Feature 7)
+app.get('/api/challenges/promoted-challenges', optionalAuth, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const challenges = await Database.getInnovationChallenges();
+    res.json(challenges.map((c) => sanitizeChallenge(c, false)));
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch promoted innovation challenges');
+  }
+});
+
+// ==========================================
+// 25. CIVIC DEPARTMENTS MANAGEMENT
+// ==========================================
+
+// Helper to extract string id from Express 5 req.params
+const toId = (val: string | string[] | undefined): string => (Array.isArray(val) ? val[0] || '' : val || '');
+
+// 25.1 Get all active departments (Public for registration & routing)
+app.get('/api/departments', async (_req: Request, res: Response) => {
+  try {
+    const depts = await Database.getDepartments();
+    res.json(depts);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch departments');
+  }
+});
+
+// 25.2 Create Department (Admin Only)
+app.post('/api/departments', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { name, code, description, contactEmail, contactPhone, jurisdictionState } = req.body;
+    if (!name || !code) {
+      return res.status(400).json({ error: 'Department name and code are required.' });
+    }
+    const created = await Database.createDepartment({
+      id: `dept-${code.toLowerCase().replace(/[^a-z0-9]/g, '-')}`,
+      name: name.trim(),
+      code: code.trim().toUpperCase(),
+      description: description?.trim(),
+      status: 'active',
+      contactEmail,
+      contactPhone,
+      jurisdictionState: jurisdictionState || 'Jharkhand',
+      createdAt: new Date().toISOString(),
+    });
+
+    await Database.createAuditLog({
+      userId: req.user?.id || 'admin',
+      userName: req.user?.name || 'Administrator',
+      userRole: req.user?.role || 'admin',
+      action: 'DEPARTMENT_CREATED',
+      targetType: 'department',
+      targetId: created.id,
+      details: { name: created.name, code: created.code },
+      ipAddress: req.ip || '127.0.0.1',
+    }).catch(() => {});
+
+    res.status(201).json(created);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to create department');
+  }
+});
+
+// 25.3 Update Department (Admin Only)
+app.put('/api/departments/:id', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = toId(req.params.id);
+    const updated = await Database.updateDepartment(id, req.body);
+    if (!updated) {
+      return res.status(404).json({ error: 'Department not found' });
+    }
+
+    await Database.createAuditLog({
+      userId: req.user?.id || 'admin',
+      userName: req.user?.name || 'Administrator',
+      userRole: req.user?.role || 'admin',
+      action: 'DEPARTMENT_MODIFIED',
+      targetType: 'department',
+      targetId: id,
+      details: req.body,
+      ipAddress: req.ip || '127.0.0.1',
+    }).catch(() => {});
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to update department');
+  }
+});
+
+// 25.4 Toggle Department Status (Admin Only)
+app.patch('/api/departments/:id/status', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const id = toId(req.params.id);
+    const updated = await Database.toggleDepartmentStatus(id);
+    if (!updated) {
+      return res.status(404).json({ error: 'Department not found' });
+    }
+
+    await Database.createAuditLog({
+      userId: req.user?.id || 'admin',
+      userName: req.user?.name || 'Administrator',
+      userRole: req.user?.role || 'admin',
+      action: updated.status === 'active' ? 'DEPARTMENT_ACTIVATED' : 'DEPARTMENT_DEACTIVATED',
+      targetType: 'department',
+      targetId: id,
+      details: { status: updated.status },
+      ipAddress: req.ip || '127.0.0.1',
+    }).catch(() => {});
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to toggle department status');
+  }
+});
+
+// ==========================================
+// 26. GOVERNMENT EMPLOYEE DASHBOARD & ISOLATION
+// ==========================================
+
+// 26.1 Complaints scoped strictly to Government Officer's Department & Jurisdiction (Handled above at Section 23/line 1243)
+
+// ==========================================
+// 27. GEO-TAGGED CAMERA ENDPOINTS
+// ==========================================
+
+// 27.1 Upload Geo-Tagged Camera Evidence
+app.post('/api/geo-camera/upload', requireAuth, requireApproved, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { image, imageData, watermarkedData, latitude, longitude, accuracy, address, cameraSource, deviceInfo, metadata, complaintId } = req.body;
+    const finalImage = image || watermarkedData || imageData;
+    if (!finalImage) {
+      return res.status(400).json({ error: 'Valid captured image payload is required.' });
+    }
+    if (latitude === undefined || longitude === undefined) {
+      return res.status(400).json({ error: 'GPS coordinates (latitude, longitude) are mandatory for geo-tagged camera evidence.' });
+    }
+
+    const media = await Database.saveGeoMedia({
+      complaintId: complaintId || undefined,
+      imageUrl: finalImage,
+      latitude: Number(latitude),
+      longitude: Number(longitude),
+      accuracy: accuracy !== undefined ? Number(accuracy) : undefined,
+      address: address || undefined,
+      capturedAt: req.body.capturedAt || new Date().toISOString(),
+      cameraSource: cameraSource || 'CiviNova Geo Camera',
+      uploadedBy: req.user?.id,
+      deviceInfo: deviceInfo || {},
+      metadata: metadata || {},
+    });
+
+    await Database.createAuditLog({
+      userId: req.user?.id || 'unknown',
+      userName: req.user?.name || 'User',
+      userRole: req.user?.role || 'citizen',
+      action: 'GEO_TAGGED_EVIDENCE_UPLOADED',
+      targetType: 'geo_media',
+      targetId: media.id,
+      details: { complaintId, latitude, longitude, address },
+      ipAddress: req.ip || '127.0.0.1',
+    }).catch(() => {});
+
+    res.status(201).json(media);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to upload geo-tagged photo');
+  }
+});
+
+// 27.2 Get Geo-Media for specific Complaint
+app.get('/api/complaints/:id/geo-media', optionalAuth, async (req: Request, res: Response) => {
+  try {
+    const complaintId = toId(req.params.id);
+    const records = await Database.getComplaintGeoMedia(complaintId);
+    res.json(records);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch complaint geo-media');
+  }
+});
+
+// 27.3 Get all Geo Camera Records (Admin Only)
+app.get('/api/admin/geo-records', requireAuth, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const records = await Database.getAllGeoMedia();
+    res.json(records);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch admin geo records');
+  }
+});
+
+// ==========================================
+// 28. ADMIN DASHBOARD & GOVERNANCE APIS
+// ==========================================
+
+// 28.1 Admin Dashboard Stats
+app.get('/api/admin/stats', requireAuth, requireAdmin, async (_req: AuthenticatedRequest, res: Response) => {
+  try {
+    const stats = await Database.getAdminStats();
+    res.json(stats);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch admin stats');
+  }
+});
+
+// 28.2 Admin User Management (Filtered by role, approvalStatus, search)
+app.get('/api/admin/users', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { role, status, approvalStatus, department, search } = req.query as Record<string, string>;
+    const users = await Database.getAdminUsers({ role, status, approvalStatus, department, search });
+    res.json(users);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch admin users');
+  }
+});
+
+// 28.3 Approve User Registration (Gov Employee or Scientist)
+app.post('/api/admin/users/:id/approve', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = toId(req.params.id);
+    const adminUser = req.user!;
+    const { departmentId, department, zoneId, areaId, jurisdiction } = req.body;
+    if (departmentId || department || zoneId || areaId || jurisdiction) {
+      await Database.updateUserJurisdiction(userId, {
+        departmentId,
+        department,
+        zoneId,
+        areaId,
+        jurisdiction: Array.isArray(jurisdiction) ? jurisdiction : (jurisdiction ? [jurisdiction] : undefined),
+      });
+    }
+    const approvedUser = await Database.approveUser(userId, adminUser.id);
+
+    if (!approvedUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    res.json({
+      success: true,
+      user: approvedUser,
+      message: 'User account has been officially approved.',
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to approve user');
+  }
+});
+
+// 28.35 Update User Jurisdiction / Department (For active or approved Government Employees)
+app.put('/api/admin/users/:id/jurisdiction', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = toId(req.params.id);
+    const { departmentId, department, zoneId, areaId, jurisdiction } = req.body;
+    const updated = await Database.updateUserJurisdiction(userId, {
+      departmentId,
+      department,
+      zoneId,
+      areaId,
+      jurisdiction: Array.isArray(jurisdiction) ? jurisdiction : (jurisdiction ? [jurisdiction] : undefined),
+    });
+    if (!updated) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    res.json({
+      success: true,
+      user: updated,
+      message: 'User jurisdiction and department updated successfully.',
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to update user jurisdiction');
+  }
+});
+
+// 28.4 Reject User Registration (Gov Employee or Scientist)
+app.post('/api/admin/users/:id/reject', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = toId(req.params.id);
+    const { reason } = req.body;
+    const adminUser = req.user!;
+    const rejectedUser = await Database.rejectUser(userId, adminUser.id, reason);
+
+    if (!rejectedUser) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    res.json({
+      success: true,
+      user: rejectedUser,
+      message: 'User registration request rejected.',
+    });
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to reject user');
+  }
+});
+
+// 28.5 Toggle User Active / Deactivated Status
+app.patch('/api/admin/users/:id/status', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const userId = toId(req.params.id);
+    const adminUser = req.user!;
+    const updated = await Database.toggleUserStatus(userId, adminUser.id, adminUser.name);
+
+    if (!updated) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to toggle user status');
+  }
+});
+
+// 28.6 Admin Complaints Oversight & Filtering
+app.get('/api/admin/complaints', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { department, status, priority, category, search } = req.query as Record<string, string>;
+    const complaints = await Database.getAdminComplaints({ department, status, priority, category, search });
+    res.json(complaints);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch admin complaints');
+  }
+});
+
+// 28.7 Reassign Complaint to Department/Officer
+app.post('/api/admin/complaints/:id/reassign', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const complaintId = toId(req.params.id);
+    const { departmentName, departmentId, assignedEmployeeId, reason } = req.body;
+    const adminUser = req.user!;
+
+    if (!departmentName && !departmentId) {
+      return res.status(400).json({ error: 'Target department is required for reassignment.' });
+    }
+
+    const assignedEmployee = assignedEmployeeId ? { id: assignedEmployeeId, name: req.body.assignedEmployeeName } : undefined;
+    const updated = await Database.reassignComplaint(
+      complaintId,
+      departmentName || departmentId,
+      assignedEmployee,
+      adminUser.name
+    );
+
+    if (!updated) {
+      return res.status(404).json({ error: 'Complaint not found' });
+    }
+
+    res.json(updated);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to reassign complaint');
+  }
+});
+
+// 28.8 Admin Audit Logs
+app.get('/api/admin/audit-logs', requireAuth, requireAdmin, async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const { action, userId, limit } = req.query as Record<string, string>;
+    const logs = await Database.getAuditLogs({
+      action,
+      userId,
+      limit: limit ? Number(limit) : 100,
+    });
+    res.json(logs);
+  } catch (err: any) {
+    handleDbError(err, res, 'Failed to fetch audit logs');
   }
 });
 

@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { DistrictData, UserProfile, OfficerPerformanceProfile, PerformanceLedgerEntry } from '../types';
+import { DistrictData, UserProfile, OfficerPerformanceProfile, PerformanceLedgerEntry, Problem } from '../types';
 import { ApiClient } from '../utils/apiClient';
+import { getSlaRemainingLabel, calculateSlaStatus } from '../utils/slaHelper';
 import { AreaComplaintClustering } from './AreaComplaintClustering';
+import { GeoTaggedCamera, GeoTaggedCaptureResult } from './GeoTaggedCamera';
 import {
   Building2,
   CheckCircle2,
+  Camera,
   Users,
   MapPin,
   GraduationCap,
@@ -35,6 +38,7 @@ import {
   FileText,
   CheckCircle,
   TrendingDown,
+  UploadCloud,
 } from 'lucide-react';
 import { formatNumber } from '../utils/safeFormat';
 import {
@@ -54,7 +58,7 @@ import {
 } from 'recharts';
 
 export const GovernmentDashboard: React.FC = () => {
-  const { problems, districts, openProblemDetail, updateAuthorityStatus } = useApp();
+  const { problems, districts, openProblemDetail, updateAuthorityStatus, currentUser } = useApp();
   const [selectedDistrictName, setSelectedDistrictName] = useState<string>('Ranchi');
   const selectedDistrict =
     districts.find((d) => d.name.toLowerCase() === selectedDistrictName.toLowerCase()) ||
@@ -62,12 +66,21 @@ export const GovernmentDashboard: React.FC = () => {
   const [filterCategory, setFilterCategory] = useState<string>('All');
   const [authorityFilter, setAuthorityFilter] = useState<string>('All');
 
-  // Executive Operational View Switcher
-  const [activeGovtModule, setActiveGovtModule] = useState<
-    'all' | 'clustering' | 'hierarchy' | 'directory' | 'scientists' | 'map'
-  >('all');
+  // Department-specific isolation state
+  const [deptComplaints, setDeptComplaints] = useState<Problem[]>([]);
+  const [loadingDeptComplaints, setLoadingDeptComplaints] = useState(false);
 
-  // Pending Scientist Verification State
+  // Geo-Jurisdiction Scope & Workflow Filters
+  const [jurisdictionScopeFilter, setJurisdictionScopeFilter] = useState<'all' | 'assigned_to_me' | 'my_area' | 'department_queue' | 'sla_breached' | 'escalated' | 'sub_tasks' | 'resolved'>('all');
+  const [priorityFilter, setPriorityFilter] = useState<'all' | 'Critical' | 'High' | 'Medium' | 'Low'>('all');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'Assigned' | 'In Progress' | 'Resolved'>('all');
+
+  // Geo-Tagged Camera Modal State
+  const [showGeoCamera, setShowGeoCamera] = useState(false);
+  const [geoTargetComplaintId, setGeoTargetComplaintId] = useState<string | undefined>(undefined);
+  const [geoSuccessMessage, setGeoSuccessMessage] = useState<string | null>(null);
+
+  // Pending Scientist Verification State (view only reference)
   const [pendingScientists, setPendingScientists] = useState<UserProfile[]>([]);
   const [isLoadingScientists, setIsLoadingScientists] = useState(false);
   const [actionMessage, setActionMessage] = useState<string | null>(null);
@@ -112,8 +125,96 @@ export const GovernmentDashboard: React.FC = () => {
       .finally(() => setIsLoadingPerformance(false));
   };
 
+  const loadDeptComplaints = () => {
+    setLoadingDeptComplaints(true);
+    ApiClient.getGovernmentComplaints()
+      .then((data) => setDeptComplaints(Array.isArray(data) ? data : []))
+      .catch((err) => {
+        console.error('Failed to load department complaints:', err);
+        setDeptComplaints([]);
+      })
+      .finally(() => setLoadingDeptComplaints(false));
+  };
+
+  // Dedicated Resolution Proof Modal State (Spec Section 5 & 6)
+  const [selectedProblemForResolution, setSelectedProblemForResolution] = useState<Problem | null>(null);
+  const [showResolveModal, setShowResolveModal] = useState<boolean>(false);
+  const [resolutionPhotoUrl, setResolutionPhotoUrl] = useState<string>('');
+  const [resolutionLocation, setResolutionLocation] = useState<string>('');
+  const [resolutionCoordinates, setResolutionCoordinates] = useState<{ lat: number; lng: number }>({ lat: 23.3441, lng: 85.3096 });
+  const [resolutionTimestamp, setResolutionTimestamp] = useState<string>('');
+  const [resolutionNotes, setResolutionNotes] = useState<string>('');
+  const [isSubmittingResolution, setIsSubmittingResolution] = useState<boolean>(false);
+
+  const handleGeoCapture = async (result: GeoTaggedCaptureResult) => {
+    const photoToUse = result.watermarkedData || result.imageData;
+    if (showResolveModal || selectedProblemForResolution) {
+      setResolutionPhotoUrl(photoToUse);
+      setResolutionCoordinates({ lat: result.latitude, lng: result.longitude });
+      setResolutionTimestamp(result.capturedAt || new Date().toISOString());
+      if (result.address) setResolutionLocation(result.address);
+      setShowGeoCamera(false);
+      return;
+    }
+    try {
+      await ApiClient.uploadGeoEvidence({
+        imageData: result.imageData,
+        watermarkedData: result.watermarkedData,
+        latitude: result.latitude,
+        longitude: result.longitude,
+        accuracy: result.accuracy,
+        address: result.address,
+        capturedAt: result.capturedAt,
+        cameraSource: result.cameraSource,
+        deviceInfo: result.deviceInfo,
+        complaintId: geoTargetComplaintId,
+      });
+      setGeoSuccessMessage('Geo-tagged evidence successfully uploaded and verified on statutory ledger.');
+      setTimeout(() => setGeoSuccessMessage(null), 5000);
+      loadDeptComplaints();
+    } catch (err: any) {
+      alert(err.message || 'Failed to save geo-tagged evidence');
+    }
+  };
+
+  const handleResolveSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedProblemForResolution) return;
+    if (!resolutionPhotoUrl) {
+      alert('Official statutory resolution requires an After-repair verification photo.');
+      return;
+    }
+    if (!resolutionNotes.trim()) {
+      alert('Please enter detailed resolution notes describing the physical work completed on the ground.');
+      return;
+    }
+    setIsSubmittingResolution(true);
+    try {
+      const payload = {
+        photoUrl: resolutionPhotoUrl,
+        resolutionPhotos: [resolutionPhotoUrl],
+        notes: resolutionNotes.trim(),
+        location: resolutionLocation || 'Ground Site',
+        coordinates: resolutionCoordinates,
+        timestamp: resolutionTimestamp || new Date().toISOString(),
+      };
+      await ApiClient.resolveComplaint(selectedProblemForResolution.id, payload);
+      setActionMessage(`Complaint ${selectedProblemForResolution.id} officially resolved with statutory ground evidence.`);
+      setTimeout(() => setActionMessage(null), 5000);
+      setShowResolveModal(false);
+      setSelectedProblemForResolution(null);
+      setResolutionPhotoUrl('');
+      setResolutionNotes('');
+      loadDeptComplaints();
+    } catch (err: any) {
+      alert(err.message || 'Failed to submit resolution');
+    } finally {
+      setIsSubmittingResolution(false);
+    }
+  };
+
   useEffect(() => {
-    loadPendingScientists();
+    loadDeptComplaints();
     loadOfficersPerformance();
   }, [perfDistrictFilter, perfTierFilter, perfLevelFilter]);
 
@@ -232,6 +333,27 @@ export const GovernmentDashboard: React.FC = () => {
   ).size;
   const studentsImpacted = (problems || []).reduce((sum, p) => sum + (p?.affectedPopulation || 0), 0);
 
+  const slaComplianceRate = totalLogged > 0
+    ? `${(((totalLogged - slaViolatedCount) / totalLogged) * 100).toFixed(1)}%`
+    : '100%';
+
+  const [distChartType, setDistChartType] = useState<'category' | 'department'>('department');
+
+  // Dynamic Department-wise distribution data
+  const departmentData = React.useMemo(() => {
+    const counts: Record<string, number> = {};
+    problems.forEach((p) => {
+      const dept = p.assignedDepartment || p.authorityDepartment || p.category || 'Municipal & Rural Works Wing';
+      counts[dept] = (counts[dept] || 0) + 1;
+    });
+    const colors = ['#0284c7', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#14b8a6', '#f97316'];
+    return Object.entries(counts).map(([name, value], idx) => ({
+      name,
+      value,
+      color: colors[idx % colors.length],
+    }));
+  }, [problems]);
+
   // Dynamic Category distribution data for Pie Chart
   const categoryColorMap: Record<string, string> = {
     'Smart Classrooms & Digital EdTech': '#0284c7',
@@ -283,21 +405,58 @@ export const GovernmentDashboard: React.FC = () => {
       <div className="bg-gradient-to-r from-slate-900 via-slate-800 to-slate-950 text-white rounded-3xl p-6 sm:p-8 shadow-xl border border-slate-700">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
-            <div className="flex items-center space-x-2">
+            <div className="flex items-center space-x-2 flex-wrap gap-y-1">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse"></span>
               <span className="text-xs font-bold uppercase tracking-wider text-emerald-400">
-                Statutory Authorities & Municipal Works • Executive Command
+                {currentUser?.department ? `${currentUser.department} • Statutory Authority Node` : 'Statutory Authorities & Municipal Works • Executive Command'}
+              </span>
+              <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 text-[10px] font-mono font-bold border border-emerald-500/30">
+                {currentUser?.approvalStatus || 'APPROVED'}
               </span>
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white mt-1">
-              Jharkhand Ground Civil Infrastructure & Statutory Authority Operations
+              {currentUser?.department || 'Jharkhand Ground Civil Infrastructure & Authority Operations'}
             </h1>
-            <p className="text-xs sm:text-sm text-slate-300 mt-1">
-              Real-time monitoring and physical ground resolution across Road Construction (RCD), Urban Local Bodies (RMC), DWSD Water Works, JBVNL Electricity, JEPC Schools, and Health Authorities.
-            </p>
+            {currentUser && (
+              <div className="mt-4 grid grid-cols-2 sm:grid-cols-5 gap-2.5 p-3.5 rounded-2xl bg-slate-800/90 border border-slate-700 text-xs">
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Employee Name</span>
+                  <span className="font-bold text-white text-sm block">{currentUser.name || currentUser.fullName || 'Authorized Officer'}</span>
+                  {currentUser.employeeId && <span className="text-[10px] font-mono text-slate-400 block">ID: {currentUser.employeeId}</span>}
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Designation</span>
+                  <span className="font-semibold text-slate-200 block">{currentUser.designation || 'Zonal Field Officer'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Department</span>
+                  <span className="font-semibold text-emerald-400 block">{currentUser.department || 'Public Works Department'}</span>
+                </div>
+                <div>
+                  <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Zone</span>
+                  <span className="font-semibold text-slate-200 block">{currentUser.zoneId || currentUser.district || 'NOIDA / Ranchi'}</span>
+                </div>
+                <div className="col-span-2 sm:col-span-1">
+                  <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">Area / Jurisdiction</span>
+                  <span className="font-semibold text-amber-300 truncate block" title={currentUser.jurisdiction?.join(', ') || currentUser.areaId || 'Sector 62'}>
+                    {currentUser.jurisdiction && currentUser.jurisdiction.length > 0 ? currentUser.jurisdiction.join(', ') : (currentUser.areaId || 'Sector 62')}
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex items-center space-x-2 flex-wrap gap-2">
+            <button
+              onClick={() => {
+                setGeoTargetComplaintId(undefined);
+                setShowGeoCamera(true);
+              }}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition flex items-center space-x-2 cursor-pointer shadow-md"
+            >
+              <Camera className="w-4 h-4" />
+              <span>Geo-Tagged Camera</span>
+            </button>
             <button
               onClick={() => alert('Exporting Official State Ground Operations PDF Report...')}
               className="px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white text-xs font-bold transition flex items-center space-x-1.5 cursor-pointer shadow-xs"
@@ -307,6 +466,14 @@ export const GovernmentDashboard: React.FC = () => {
             </button>
           </div>
         </div>
+
+        {/* Success Banner if Geo evidence uploaded */}
+        {geoSuccessMessage && (
+          <div className="mt-4 p-3 bg-emerald-500/20 border border-emerald-500/40 rounded-xl text-emerald-300 text-xs font-bold flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+            <span>{geoSuccessMessage}</span>
+          </div>
+        )}
 
         {/* 6 Key Macro KPIs + Hierarchy Escalation Metrics */}
         <div className="mt-8 pt-6 border-t border-slate-800 grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
@@ -345,18 +512,18 @@ export const GovernmentDashboard: React.FC = () => {
               Senior Tiers
             </span>
           </div>
+          <div className="bg-slate-800/50 p-3.5 rounded-xl border border-emerald-900/40">
+            <span className="text-emerald-400 text-[10px] font-bold block uppercase">SLA Compliance</span>
+            <span className="text-xl font-black text-emerald-300">{slaComplianceRate}</span>
+            <span className="text-[10px] text-emerald-400 font-semibold block mt-0.5">
+              {totalLogged > 0 ? `${totalLogged - slaViolatedCount}/${totalLogged} on target` : '100% compliant'}
+            </span>
+          </div>
           <div className="bg-slate-800/50 p-3.5 rounded-xl border border-amber-900/40">
             <span className="text-amber-400 text-[10px] font-bold block uppercase">⚠️ SLA Breached</span>
             <span className="text-xl font-black text-amber-300">{formatNumber(slaViolatedCount)}</span>
             <span className="text-[10px] text-amber-400 font-semibold block mt-0.5">
               Overdue Action
-            </span>
-          </div>
-          <div className="bg-slate-800/50 p-3.5 rounded-xl border border-slate-700/60">
-            <span className="text-slate-400 text-[10px] font-bold block uppercase">University R&D</span>
-            <span className="text-xl font-black text-blue-400">{formatNumber(activePrototypes)}</span>
-            <span className="text-[10px] text-blue-300 font-semibold block mt-0.5">
-              Tech Solutions
             </span>
           </div>
           <div className="bg-slate-800/50 p-3.5 rounded-xl border border-slate-700/60">
@@ -372,61 +539,18 @@ export const GovernmentDashboard: React.FC = () => {
       </div>
 
       {/* ========================================================== */}
-      {/* EXECUTIVE COMMAND NAVIGATION SELECTOR                      */}
+      {/* FEATURE 2 & 3: AI/GIS NEARBY COMPLAINT CLUSTERING & WORK ORDERS */}
       {/* ========================================================== */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-2 shadow-xs flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {[
-            { id: 'all', label: '🌐 All Operations', badge: null },
-            { id: 'clustering', label: '🎯 AI Area Clusters & Smart Work Orders', badge: 'New AI' },
-            { id: 'hierarchy', label: '📋 Ground Queue & SLA Watchdog', badge: null },
-            { id: 'directory', label: '🎖️ Officer Merit Directory', badge: null },
-            { id: 'scientists', label: '🔬 Scientist Accreditation', badge: pendingScientists.length > 0 ? `${pendingScientists.length}` : null },
-            { id: 'map', label: '🗺️ District Geographic Mesh', badge: null },
-          ].map((nav) => (
-            <button
-              key={nav.id}
-              type="button"
-              onClick={() => setActiveGovtModule(nav.id as any)}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition cursor-pointer flex items-center space-x-1.5 ${
-                activeGovtModule === nav.id
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'bg-slate-50 text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-slate-200'
-              }`}
-            >
-              <span>{nav.label}</span>
-              {nav.badge && (
-                <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-extrabold ${
-                  activeGovtModule === nav.id ? 'bg-indigo-500 text-white' : 'bg-indigo-100 text-indigo-800'
-                }`}>
-                  {nav.badge}
-                </span>
-              )}
-            </button>
-          ))}
-        </div>
-
-        <div className="text-xs text-slate-500 px-2 font-medium hidden sm:block">
-          Executive View: <span className="font-bold text-slate-800">State & District Administration</span>
-        </div>
-      </div>
-
-      {/* ========================================================== */}
-      {/* AI-POWERED AREA-BASED COMPLAINT CLUSTERING & WORK ORDERS   */}
-      {/* ========================================================== */}
-      {(activeGovtModule === 'all' || activeGovtModule === 'clustering') && (
-        <AreaComplaintClustering
-          problems={problems}
-          updateAuthorityStatus={updateAuthorityStatus}
-          openProblemDetail={openProblemDetail}
-        />
-      )}
+      <AreaComplaintClustering
+        onOpenProblem={openProblemDetail}
+        preselectedDistrict={selectedDistrictName}
+        isGovernmentOfficer={true}
+      />
 
       {/* ========================================================== */}
       {/* STATUTORY AUTHORITY GROUND RESOLUTION OPERATIONAL QUEUE    */}
       {/* ========================================================== */}
-      {(activeGovtModule === 'all' || activeGovtModule === 'hierarchy') && (
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-900 border border-amber-200 text-xs font-bold uppercase">
@@ -463,6 +587,64 @@ export const GovernmentDashboard: React.FC = () => {
 
         {/* Hierarchy Level Tabs & Department Filters */}
         <div className="space-y-3 pt-2 border-t border-slate-100">
+          {/* Geo-Jurisdiction Scope Filters matching Section 14 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-xs font-bold text-slate-700 mr-1 flex items-center gap-1">
+                <span>🛡️</span>
+                <span>Jurisdiction Scope:</span>
+              </span>
+              {[
+                { id: 'all', label: '📋 All Authorized' },
+                { id: 'assigned_to_me', label: '👤 Assigned to Me' },
+                { id: 'my_area', label: '📍 My Jurisdiction' },
+                { id: 'department_queue', label: '⏳ Dept Queue' },
+                { id: 'sla_breached', label: '⚠️ SLA Breached' },
+                { id: 'escalated', label: '🚨 Escalated' },
+                { id: 'sub_tasks', label: '⚡ Multi-Issue Tasks' },
+                { id: 'resolved', label: '✅ Resolved' },
+              ].map((scope) => (
+                <button
+                  key={scope.id}
+                  onClick={() => setJurisdictionScopeFilter(scope.id as any)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    jurisdictionScopeFilter === scope.id
+                      ? 'bg-emerald-700 text-white shadow-xs'
+                      : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+                  }`}
+                >
+                  {scope.label}
+                </button>
+              ))}
+            </div>
+
+            {/* Priority & Status Filters */}
+            <div className="flex items-center gap-2">
+              <select
+                value={priorityFilter}
+                onChange={(e) => setPriorityFilter(e.target.value as any)}
+                className="text-xs p-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700"
+              >
+                <option value="all">All Priorities</option>
+                <option value="Critical">Critical</option>
+                <option value="High">High</option>
+                <option value="Medium">Medium</option>
+                <option value="Low">Low</option>
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as any)}
+                className="text-xs p-1.5 rounded-lg border border-slate-300 bg-white font-semibold text-slate-700"
+              >
+                <option value="all">All Statuses</option>
+                <option value="Assigned">Assigned</option>
+                <option value="In Progress">In Progress</option>
+                <option value="Resolved">Resolved</option>
+              </select>
+            </div>
+          </div>
+
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-xs font-bold text-slate-500 mr-1">Hierarchy Lens:</span>
@@ -508,12 +690,58 @@ export const GovernmentDashboard: React.FC = () => {
 
         {/* Operational Grid of Authority Tasks */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {problems
+          {(deptComplaints.length > 0 ? deptComplaints : problems)
             .filter((p) => {
+              // 1. Jurisdiction Scope Filter
+              if (jurisdictionScopeFilter === 'assigned_to_me') {
+                if (p.assignedEmployeeId !== currentUser?.id && (p as any).assigned_employee_id !== currentUser?.id) {
+                  return false;
+                }
+              } else if (jurisdictionScopeFilter === 'my_area') {
+                const userAreas = currentUser?.jurisdiction || (currentUser?.areaId ? [currentUser.areaId] : []);
+                if (userAreas.length > 0) {
+                  const pArea = (p.areaId || p.village || p.district || '').toLowerCase();
+                  const matches = userAreas.some((a) => pArea.includes(a.toLowerCase()) || a.toLowerCase().includes(pArea));
+                  if (!matches) return false;
+                }
+              } else if (jurisdictionScopeFilter === 'department_queue') {
+                if (p.assignmentStatus !== 'PENDING_ASSIGNMENT' && (p.status as any) !== 'Pending Assignment') {
+                  return false;
+                }
+              } else if (jurisdictionScopeFilter === 'sla_breached') {
+                const isOverdue = (p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified') &&
+                  Boolean(p.slaDeadline && new Date(p.slaDeadline).getTime() < Date.now());
+                if (!isOverdue) return false;
+              } else if (jurisdictionScopeFilter === 'escalated') {
+                if (!p.isEscalated && (!p.escalationLevel || p.escalationLevel === 0)) return false;
+              } else if (jurisdictionScopeFilter === 'resolved') {
+                const s = (p.authorityStatus || p.status || '').toLowerCase();
+                if (!s.includes('resolved') && !s.includes('verified') && !s.includes('closed')) return false;
+              } else if (jurisdictionScopeFilter === 'sub_tasks') {
+                if (!p.multiIssue && (!p.tasks || p.tasks.length === 0)) {
+                  return false;
+                }
+              }
+
+              // 2. Priority Filter
+              if (priorityFilter !== 'all' && p.priority !== priorityFilter) {
+                return false;
+              }
+
+              // 3. Status Filter
+              if (statusFilter !== 'all') {
+                const s = (p.authorityStatus || p.status || '').toLowerCase();
+                if (statusFilter === 'Assigned' && !s.includes('assigned') && !s.includes('submitted')) return false;
+                if (statusFilter === 'In Progress' && !s.includes('progress') && !s.includes('acknowledged')) return false;
+                if (statusFilter === 'Resolved' && !s.includes('resolved') && !s.includes('verified')) return false;
+              }
+
+              // 4. Hierarchy Lens Filter
               if (hierarchyLevelLens !== 'ALL') {
                 const currentLvl = p.currentAuthorityLevel || 'local';
                 if (currentLvl !== hierarchyLevelLens) return false;
               }
+
               if (authorityFilter === 'All') return true;
               if (authorityFilter.includes('Roads')) return p.category === 'Roads & Transport';
               if (authorityFilter.includes('Water')) return p.category === 'Water & Sanitation';
@@ -522,7 +750,7 @@ export const GovernmentDashboard: React.FC = () => {
               if (authorityFilter.includes('Healthcare')) return p.category === 'Healthcare';
               return true;
             })
-            .slice(0, 9)
+            .slice(0, 15)
             .map((p) => {
               const isOverdue = (p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified') &&
                 p.slaDeadline && new Date(p.slaDeadline).getTime() < Date.now();
@@ -538,6 +766,13 @@ export const GovernmentDashboard: React.FC = () => {
                 level === 'subdivision' ? '🏬 Level 1 (SDO)' :
                 '🏠 Level 0 (Local Unit)';
 
+              const slaStatus = calculateSlaStatus(p.slaDeadline, p.authorityStatus || p.status);
+              const slaBadgeStyle =
+                slaStatus === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800 border-emerald-200' :
+                slaStatus === 'BREACHED' ? 'bg-rose-100 text-rose-800 border-rose-200' :
+                slaStatus === 'DUE_SOON' ? 'bg-amber-100 text-amber-800 border-amber-200 animate-pulse' :
+                'bg-blue-100 text-blue-800 border-blue-200';
+
               return (
                 <div
                   key={p.id}
@@ -551,6 +786,9 @@ export const GovernmentDashboard: React.FC = () => {
                         </span>
                         <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold border ${levelBadgeColor}`}>
                           {levelLabel}
+                        </span>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-black border ${slaBadgeStyle}`}>
+                          {slaStatus.replace('_', ' ')}
                         </span>
                       </div>
                       <span className={`px-2 py-0.5 rounded-md text-[10px] font-black ${
@@ -578,12 +816,15 @@ export const GovernmentDashboard: React.FC = () => {
 
                     <div className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs text-slate-700 space-y-1">
                       <div className="flex items-start space-x-1.5">
-                        <span className="font-bold text-slate-900 shrink-0">🏛️ Holding Authority:</span>
+                        <span className="font-bold text-slate-900 shrink-0">🏢 Department:</span>
+                        <span className="truncate font-semibold text-amber-900">
+                          {p.assignedDepartment || p.authorityDepartment || 'Municipal & Rural Works Wing'}
+                        </span>
+                      </div>
+                      <div className="flex items-start space-x-1.5">
+                        <span className="font-bold text-slate-900 shrink-0">🏛️ Authority:</span>
                         <span className="truncate font-semibold text-slate-800">
-                          {p.currentAuthority || p.assignedAuthority ||
-                            (p.category === 'Roads & Transport'
-                              ? 'Road Construction Dept & RMC'
-                              : 'Statutory Local Body')}
+                          {p.currentAuthority || p.assignedAuthority || 'Field Execution Unit'}
                         </span>
                       </div>
                       {p.isEscalated && (
@@ -599,15 +840,67 @@ export const GovernmentDashboard: React.FC = () => {
                         </span>
                       </div>
                     </div>
+
+                    {/* Area & Officer Assignment Status Badge */}
+                    <div className="flex items-center justify-between text-[10px] text-slate-600 pt-1 border-t border-slate-100">
+                      <span>📍 Area: <strong>{p.areaId || p.village || p.district}</strong></span>
+                      <span className={`font-bold px-2 py-0.5 rounded ${
+                        p.assignedEmployeeName
+                          ? 'bg-emerald-50 text-emerald-800'
+                          : 'bg-amber-50 text-amber-800'
+                      }`}>
+                        {p.assignedEmployeeName ? `👤 ${p.assignedEmployeeName}` : '⏳ Dept Queue'}
+                      </span>
+                    </div>
+
+                    {/* Recurring Problem / Collaboration Candidate Badge */}
+                    {(p.isRecurring || p.collaborationCandidate || (p.recurringCount && p.recurringCount >= 3)) && (
+                      <div className="p-2 rounded-xl bg-purple-50 border border-purple-200 text-[10px] space-y-0.5">
+                        <div className="flex items-center justify-between font-black text-purple-900">
+                          <span>🔬 COLLABORATION CANDIDATE</span>
+                          <span>{p.recurringCount || 3}+ reports in 60d</span>
+                        </div>
+                        <p className="text-purple-800 text-[10px] line-clamp-1">
+                          Recurring bottleneck in {p.areaId || p.village || p.district}. Recommended for University / Expert collaboration.
+                        </p>
+                      </div>
+                    )}
+
+                    {/* Multi-issue Tasks summary if exists */}
+                    {(p.multiIssue || (p.tasks && p.tasks.length > 0)) && (
+                      <div className="p-1.5 rounded-lg bg-purple-50 text-[10px] font-bold text-purple-900 flex items-center justify-between">
+                        <span>⚡ Multi-Department Case</span>
+                        <span className="text-purple-700">{p.tasks?.length || 1} sub-tasks</span>
+                      </div>
+                    )}
                   </div>
 
                   <div className="pt-2 border-t border-slate-200/60 flex items-center justify-between text-xs gap-2">
                     <span className={`text-[10px] font-bold flex items-center space-x-1 ${isOverdue ? 'text-rose-600' : 'text-slate-500'}`}>
                       <Clock className={`w-3 h-3 ${isOverdue ? 'text-rose-600 animate-pulse' : 'text-slate-400'}`} />
-                      <span>{isOverdue ? 'SLA EXPIRED' : p.slaDeadline ? `Deadline: ${new Date(p.slaDeadline).toLocaleDateString()}` : '48-72h SLA'}</span>
+                      <span>{getSlaRemainingLabel(p.slaDeadline, p.authorityStatus || p.status).label}</span>
                     </span>
 
                     <div className="flex items-center gap-1.5">
+                      {p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified' && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setSelectedProblemForResolution(p);
+                            setResolutionNotes('');
+                            setResolutionPhotoUrl('');
+                            setResolutionLocation(p.village ? `${p.village}, ${p.district}` : p.district || 'Ground Site');
+                            setResolutionTimestamp(new Date().toISOString());
+                            setShowResolveModal(true);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#006837] hover:bg-[#00522c] text-white font-bold text-[11px] transition cursor-pointer flex items-center gap-1 shadow-2xs"
+                        >
+                          <Wrench className="w-3.5 h-3.5" />
+                          <span>Resolve</span>
+                        </button>
+                      )}
+
                       {level !== 'state' && p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified' && (
                         <button
                           type="button"
@@ -634,13 +927,11 @@ export const GovernmentDashboard: React.FC = () => {
             })}
         </div>
       </div>
-      )}
 
       {/* ========================================================== */}
       {/* GLOBAL SCIENTIST CREDENTIAL VERIFICATION & ACCREDITATION  */}
       {/* ========================================================== */}
-      {(activeGovtModule === 'all' || activeGovtModule === 'scientists') && (
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-blue-50 text-blue-900 border border-blue-200 text-xs font-bold uppercase">
@@ -793,13 +1084,11 @@ export const GovernmentDashboard: React.FC = () => {
           </div>
         )}
       </div>
-      )}
 
       {/* ========================================================== */}
       {/* GOVERNMENT OFFICER PERFORMANCE, RECOGNITION & PROMOTIONS   */}
       {/* ========================================================== */}
-      {(activeGovtModule === 'all' || activeGovtModule === 'directory') && (
-        <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm space-y-6">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
           <div>
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-900 border border-amber-200 text-xs font-bold uppercase">
@@ -1082,12 +1371,9 @@ export const GovernmentDashboard: React.FC = () => {
           </div>
         )}
       </div>
-      )}
 
       {/* Interactive Jharkhand 24-District Map Section */}
-      {(activeGovtModule === 'all' || activeGovtModule === 'map') && (
-        <>
-          <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm">
+      <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
           <div>
             <div className="inline-flex items-center space-x-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-bold uppercase">
@@ -1335,18 +1621,42 @@ export const GovernmentDashboard: React.FC = () => {
         <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="font-bold text-slate-900 text-base">
-                Problems by Category
-              </h3>
-              <p className="text-xs text-slate-500">Distribution of societal challenges across domains</p>
+              <div className="flex items-center gap-2">
+                <h3 className="font-bold text-slate-900 text-base">
+                  {distChartType === 'department' ? 'Problems by Responsible Department' : 'Problems by Category'}
+                </h3>
+                <div className="flex items-center bg-slate-100 p-0.5 rounded-lg text-[10px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setDistChartType('department')}
+                    className={`px-2 py-0.5 rounded-md transition ${
+                      distChartType === 'department' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    Department
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDistChartType('category')}
+                    className={`px-2 py-0.5 rounded-md transition ${
+                      distChartType === 'category' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500 hover:text-slate-900'
+                    }`}
+                  >
+                    Category
+                  </button>
+                </div>
+              </div>
+              <p className="text-xs text-slate-500">
+                {distChartType === 'department' ? 'Statutory departmental routing & workload distribution' : 'Societal challenges breakdown across civic domains'}
+              </p>
             </div>
             <PieIcon className="w-4 h-4 text-slate-400" />
           </div>
 
-          {categoryData.length === 0 ? (
+          {(distChartType === 'department' ? departmentData : categoryData).length === 0 ? (
             <div className="h-64 flex flex-col items-center justify-center text-slate-400 space-y-2">
               <p className="text-sm font-bold text-slate-600">No active challenges.</p>
-              <p className="text-xs text-slate-400">Category breakdown will update when citizen problems are registered.</p>
+              <p className="text-xs text-slate-400">Distribution will update when citizen problems are registered.</p>
             </div>
           ) : (
             <>
@@ -1354,7 +1664,7 @@ export const GovernmentDashboard: React.FC = () => {
                 <ResponsiveContainer width="100%" height="100%">
                   <PieChart>
                     <Pie
-                      data={categoryData}
+                      data={distChartType === 'department' ? departmentData : categoryData}
                       cx="50%"
                       cy="50%"
                       innerRadius={60}
@@ -1362,7 +1672,7 @@ export const GovernmentDashboard: React.FC = () => {
                       paddingAngle={4}
                       dataKey="value"
                     >
-                      {categoryData.map((entry, index) => (
+                      {(distChartType === 'department' ? departmentData : categoryData).map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={entry.color} />
                       ))}
                     </Pie>
@@ -1374,11 +1684,11 @@ export const GovernmentDashboard: React.FC = () => {
                 </ResponsiveContainer>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2 pt-3 border-t border-slate-100 text-xs">
-                {categoryData.map((c) => (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2 pt-3 border-t border-slate-100 text-xs">
+                {(distChartType === 'department' ? departmentData : categoryData).map((c) => (
                   <div key={c.name} className="flex items-center space-x-1.5">
                     <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: c.color }}></span>
-                    <span className="text-[11px] text-slate-600 truncate">{c.name}</span>
+                    <span className="text-[11px] text-slate-600 truncate">{c.name} ({c.value})</span>
                   </div>
                 ))}
               </div>
@@ -1472,8 +1782,6 @@ export const GovernmentDashboard: React.FC = () => {
           </div>
         </div>
       </div>
-        </>
-      )}
 
       {/* MODAL: Senior Authority Manual Escalation */}
       {showManualEscalateModal && selectedChallengeForEscalate && (
@@ -1694,6 +2002,167 @@ export const GovernmentDashboard: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Dedicated Resolve Complaint Modal with Evidence (Spec Section 5 & 6) */}
+      {showResolveModal && selectedProblemForResolution && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs animate-in fade-in duration-150">
+          <form
+            onSubmit={handleResolveSubmit}
+            className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full p-6 sm:p-7 space-y-4 max-h-[90vh] overflow-y-auto"
+          >
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center space-x-2">
+                <div className="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center font-bold">
+                  🛠️
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900">Resolve Complaint</h3>
+                  <span className="text-[11px] text-slate-500 font-mono">ID: {selectedProblemForResolution.id}</span>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowResolveModal(false);
+                  setSelectedProblemForResolution(null);
+                }}
+                className="p-1.5 text-slate-400 hover:text-slate-600 rounded-lg cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs">
+              <span className="font-bold text-slate-900 block">{selectedProblemForResolution.title}</span>
+              <span className="text-slate-500 text-[11px] mt-0.5 block">
+                {selectedProblemForResolution.village ? `${selectedProblemForResolution.village}, ` : ''}{selectedProblemForResolution.district} • {selectedProblemForResolution.category}
+              </span>
+            </div>
+
+            {/* After Photo Section */}
+            <div className="space-y-1.5">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700">
+                After Photo (Statutory Evidence Proof) *
+              </label>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowGeoCamera(true)}
+                  className="px-3.5 py-2 rounded-xl bg-[#006837] hover:bg-[#00522c] text-white text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>Capture with Geo-Tagged Camera</span>
+                </button>
+                <label className="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs">
+                  <UploadCloud className="w-3.5 h-3.5 text-slate-500" />
+                  <span>Upload Photo</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        setResolutionPhotoUrl(reader.result as string);
+                        setResolutionTimestamp(new Date().toISOString());
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+              </div>
+
+              {resolutionPhotoUrl ? (
+                <div className="mt-2 rounded-xl overflow-hidden border-2 border-emerald-300 relative max-h-48 bg-black">
+                  <img
+                    src={resolutionPhotoUrl}
+                    alt="Resolution Evidence"
+                    className="w-full h-48 object-contain mx-auto"
+                  />
+                  <div className="absolute bottom-0 inset-x-0 bg-black/70 text-white p-2 text-[10px] font-mono flex items-center justify-between">
+                    <span>GPS: {resolutionCoordinates.lat.toFixed(4)}°, {resolutionCoordinates.lng.toFixed(4)}°</span>
+                    <span>{new Date(resolutionTimestamp || Date.now()).toLocaleTimeString()}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl border-2 border-dashed border-slate-300 text-center text-slate-400 text-xs mt-2 bg-slate-50/50">
+                  No after photo captured yet. Click above to capture with camera or select image file.
+                </div>
+              )}
+            </div>
+
+            {/* GPS Location & Timestamp Display */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  GPS Location
+                </label>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 flex items-center gap-1.5">
+                  <MapPin className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span className="truncate font-medium">{resolutionLocation || `${resolutionCoordinates.lat.toFixed(4)}° N, ${resolutionCoordinates.lng.toFixed(4)}° E`}</span>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] font-bold uppercase tracking-wider text-slate-600 mb-1">
+                  Actual Timestamp
+                </label>
+                <div className="p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-800 flex items-center gap-1.5 font-mono">
+                  <Clock className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <span className="truncate">{resolutionTimestamp ? new Date(resolutionTimestamp).toLocaleString('en-IN') : new Date().toLocaleString('en-IN')}</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Resolution Notes */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 mb-1">
+                Resolution Notes & Ground Work Report *
+              </label>
+              <textarea
+                rows={3}
+                required
+                value={resolutionNotes}
+                onChange={(e) => setResolutionNotes(e.target.value)}
+                placeholder="e.g. 20-meter road crater cleared, cold-mix bituminous patch applied, roller compaction completed and traffic flow restored."
+                className="w-full p-2.5 text-xs rounded-xl border border-slate-300 focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowResolveModal(false);
+                  setSelectedProblemForResolution(null);
+                }}
+                className="px-4 py-2.5 rounded-xl text-slate-600 hover:bg-slate-100 text-xs font-bold transition cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={isSubmittingResolution || !resolutionPhotoUrl || !resolutionNotes.trim()}
+                className="px-5 py-2.5 bg-[#006837] hover:bg-[#00522c] disabled:opacity-50 text-white rounded-xl text-xs font-bold shadow-md transition flex items-center gap-1.5 cursor-pointer"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{isSubmittingResolution ? 'Submitting Proof...' : 'Submit Resolution Proof'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Geo-Tagged Camera Modal */}
+      <GeoTaggedCamera
+        isOpen={showGeoCamera}
+        onClose={() => setShowGeoCamera(false)}
+        onCapture={handleGeoCapture}
+        complaintId={geoTargetComplaintId}
+        title="Department Field Evidence Camera"
+        subtitle={`Official on-site ground verification for ${currentUser?.department || 'Statutory Department'}`}
+      />
     </div>
   );
 };

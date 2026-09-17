@@ -25,19 +25,50 @@ export const HomeFeed: React.FC = () => {
     'All',
     'Roads & Transport',
     'Water & Sanitation',
-    'Power & Streetlighting',
-    'Smart Classrooms & Digital EdTech',
-    'Vernacular & Multilingual AI Tutoring',
-    'STEM, Robotics & Virtual Science Labs',
-    'Healthcare & Nutrition',
-    'Agriculture & Environment',
+    'Energy',
+    'Education',
+    'Healthcare',
+    'Agriculture',
+    'Environment',
+    'Digital/Public Services',
+    'Other',
   ];
 
   const filtered = problems.filter((prob) => {
-    if (selectedCategory && selectedCategory !== 'All' && prob.category !== selectedCategory) {
-      return false;
+    if (!prob) return false;
+    if (!selectedCategory || selectedCategory === 'All') return true;
+
+    const probCat = (prob.category || '').toLowerCase();
+    const selCat = selectedCategory.toLowerCase();
+
+    if (probCat === selCat) return true;
+
+    if (selCat === 'roads & transport') {
+      return probCat.includes('road') || probCat.includes('transport') || probCat.includes('pothole');
     }
-    return true;
+    if (selCat === 'water & sanitation') {
+      return probCat.includes('water') || probCat.includes('sanitation') || probCat.includes('sewer') || probCat.includes('drain');
+    }
+    if (selCat === 'energy') {
+      return probCat.includes('energy') || probCat.includes('electric') || probCat.includes('power') || probCat.includes('light') || probCat.includes('jbvnl');
+    }
+    if (selCat === 'education') {
+      return probCat.includes('education') || probCat.includes('school') || probCat.includes('edtech') || probCat.includes('classroom') || probCat.includes('stem');
+    }
+    if (selCat === 'healthcare') {
+      return probCat.includes('health') || probCat.includes('hospital') || probCat.includes('medical');
+    }
+    if (selCat === 'agriculture') {
+      return probCat.includes('agri') || probCat.includes('crop') || probCat.includes('farmer');
+    }
+    if (selCat === 'environment') {
+      return probCat.includes('environ') || probCat.includes('pollution') || probCat.includes('waste');
+    }
+    if (selCat === 'digital/public services') {
+      return probCat.includes('digital') || probCat.includes('public') || probCat.includes('service');
+    }
+
+    return probCat.includes(selCat);
   });
 
   filtered.sort((a, b) => {

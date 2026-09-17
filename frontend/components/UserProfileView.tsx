@@ -5,6 +5,8 @@ import { ApiClient } from '../utils/apiClient';
 import { Problem, ProfileTab, InnovationSubmission, ResearchProposal, OfficerPerformanceProfile, PerformanceLedgerEntry } from '../types';
 import { INDIAN_STATES, JHARKHAND_DISTRICTS } from '../data/locationData';
 import { formatDate } from '../utils/safeFormat';
+import { calculateSlaStatus, getSlaRemainingLabel } from '../utils/slaHelper';
+import confetti from 'canvas-confetti';
 import {
   User,
   Mail,
@@ -32,6 +34,13 @@ import {
   Lightbulb,
   FlaskConical,
   Clock,
+  RotateCcw,
+  XCircle,
+  ThumbsUp,
+  Building2,
+  Landmark,
+  Tag,
+  Check,
 } from 'lucide-react';
 
 export const UserProfileView: React.FC = () => {
@@ -103,6 +112,70 @@ export const UserProfileView: React.FC = () => {
   // Avatar Upload
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+
+  // Citizen Resolution Verification State
+  const [verifyingChallengeId, setVerifyingChallengeId] = useState<string | null>(null);
+  const [reopenModalChallengeId, setReopenModalChallengeId] = useState<string | null>(null);
+  const [reopenFeedback, setReopenFeedback] = useState<string>('');
+  const [isSubmittingVerification, setIsSubmittingVerification] = useState(false);
+  const [verificationToast, setVerificationToast] = useState<{ id: string; type: 'success' | 'error'; text: string } | null>(null);
+
+  const handleConfirmCitizenResolution = async (challengeId: string) => {
+    setIsSubmittingVerification(true);
+    setVerifyingChallengeId(challengeId);
+    try {
+      const res = await ApiClient.verifyComplaintResolution(challengeId, 'CONFIRM');
+      confetti({ particleCount: 80, spread: 70, origin: { y: 0.6 } });
+      setVerificationToast({
+        id: challengeId,
+        type: 'success',
+        text: res.message || 'Resolution verified and accepted! Complaint is now officially Closed.',
+      });
+      const updated = await ApiClient.getMyChallenges();
+      setMyChallenges(updated);
+      setTimeout(() => setVerificationToast(null), 5000);
+    } catch (err: any) {
+      setVerificationToast({
+        id: challengeId,
+        type: 'error',
+        text: err.message || 'Failed to verify resolution.',
+      });
+    } finally {
+      setIsSubmittingVerification(false);
+      setVerifyingChallengeId(null);
+    }
+  };
+
+  const handleReopenCitizenResolution = async (challengeId: string) => {
+    if (!reopenFeedback.trim()) {
+      alert('Please provide a specific reason explaining why the issue is still unresolved.');
+      return;
+    }
+    setIsSubmittingVerification(true);
+    setVerifyingChallengeId(challengeId);
+    try {
+      const res = await ApiClient.verifyComplaintResolution(challengeId, 'REOPEN', reopenFeedback.trim());
+      setVerificationToast({
+        id: challengeId,
+        type: 'success',
+        text: res.message || 'Complaint reopened successfully. Department supervisor alerted for immediate review.',
+      });
+      setReopenModalChallengeId(null);
+      setReopenFeedback('');
+      const updated = await ApiClient.getMyChallenges();
+      setMyChallenges(updated);
+      setTimeout(() => setVerificationToast(null), 6000);
+    } catch (err: any) {
+      setVerificationToast({
+        id: challengeId,
+        type: 'error',
+        text: err.message || 'Failed to reopen complaint.',
+      });
+    } finally {
+      setIsSubmittingVerification(false);
+      setVerifyingChallengeId(null);
+    }
+  };
 
   useEffect(() => {
     if (currentUser) {
@@ -1053,7 +1126,7 @@ export const UserProfileView: React.FC = () => {
               </button>
             </div>
           ) : (
-            <div className="grid grid-cols-1 gap-5">
+            <div className="grid grid-cols-1 gap-6">
               {myChallenges.map((challenge) => {
                 const beforePhoto = challenge.evidencePhotos?.[0] || challenge.attachments?.[0];
                 const rawAfter = challenge.resolutionPhotos?.[0];
@@ -1062,64 +1135,379 @@ export const UserProfileView: React.FC = () => {
                   ? challenge.timelineUpdates[challenge.timelineUpdates.length - 1]
                   : null;
 
+                const slaStatus = calculateSlaStatus(challenge.slaDeadline, challenge.status as string, challenge.resolvedAt);
+                const slaRemaining = getSlaRemainingLabel(challenge.slaDeadline, challenge.status as string);
+                const isProofSubmitted = (challenge.status as string) === 'Resolution Submitted' ||
+                  (challenge.authorityStatus as string) === 'Resolution Submitted' ||
+                  (challenge.authorityStatus as string) === 'Resolved' ||
+                  (challenge.status as string) === 'Resolved' ||
+                  Boolean(afterPhoto);
+
+                const formatCoords = (coords: any): string | null => {
+                  if (!coords) return null;
+                  if (typeof coords === 'string') return coords;
+                  if (typeof coords === 'object' && typeof coords.lat === 'number' && typeof coords.lng === 'number') {
+                    return `${coords.lat.toFixed(4)}°N, ${coords.lng.toFixed(4)}°E`;
+                  }
+                  return null;
+                };
+
+                const displayGps = formatCoords(challenge.resolutionCoordinates) ||
+                  formatCoords(challenge.coordinates) ||
+                  'Verified Field GPS';
+
+                const reopenCount = challenge.reopenCount ?? 0;
+                const isEscalatedOrSupervised = challenge.isEscalated || reopenCount >= 2;
+                const isReopenModalOpen = reopenModalChallengeId === challenge.id;
+                const thisToast = verificationToast?.id === challenge.id ? verificationToast : null;
+
                 return (
                   <div
                     key={challenge.id}
-                    className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs hover:border-emerald-300 transition space-y-4"
+                    className={`bg-white rounded-2xl border ${
+                      isEscalatedOrSupervised ? 'border-rose-300 shadow-md ring-1 ring-rose-200' : 'border-slate-200 shadow-xs'
+                    } p-5 sm:p-6 transition space-y-4`}
                   >
-                    {/* Header Badges */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-xs font-bold px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-mono">
-                          {challenge.id}
+                    {/* Toast Notification per Challenge */}
+                    {thisToast && (
+                      <div className={`p-3 rounded-xl border text-xs font-bold flex items-center gap-2 animate-in fade-in duration-200 ${
+                        thisToast.type === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-800' : 'bg-red-50 border-red-200 text-red-800'
+                      }`}>
+                        {thisToast.type === 'success' ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />}
+                        <span>{thisToast.text}</span>
+                      </div>
+                    )}
+
+                    {/* ESCALATION BANNER (If escalated or reopens >= 2) */}
+                    {isEscalatedOrSupervised && (
+                      <div className="p-3.5 bg-gradient-to-r from-rose-50 to-red-100/80 border-2 border-rose-300 rounded-xl text-rose-950 text-xs font-black flex items-center justify-between gap-3 animate-pulse">
+                        <div className="flex items-center gap-2">
+                          <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                          <span>🚨 ESCALATED: Department Supervisor Review Required</span>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-rose-600 text-white font-mono text-[10px]">
+                          {reopenCount >= 2 ? `${reopenCount} REOPENS` : 'SLA BREACH'}
                         </span>
-                        <span className="text-xs px-2.5 py-1 rounded-lg bg-emerald-50 text-[#006837] font-bold">
+                      </div>
+                    )}
+
+                    {/* HEADER: 11-FIELD TRACKING METADATA PILLS */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {/* 1. Complaint ID */}
+                        <span className="text-xs font-black px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-mono border border-slate-200">
+                          #{challenge.id}
+                        </span>
+
+                        {/* 2. Category */}
+                        <span className="text-xs px-2.5 py-1 rounded-lg bg-emerald-50 text-[#006837] font-bold border border-emerald-200">
                           {challenge.category}
                         </span>
-                        {challenge.aiSubcategory && (
-                          <span className="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 font-medium">
-                            {challenge.aiSubcategory}
+
+                        {/* 3. Subcategory */}
+                        {(challenge.aiSubcategory || challenge.category) && (
+                          <span className="text-xs px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 font-medium">
+                            {challenge.aiSubcategory || challenge.category}
                           </span>
                         )}
+
+                        {/* 7. Priority */}
                         <span className={`text-[11px] font-bold px-2 py-0.5 rounded-md ${
                           challenge.severity === 'Critical' || challenge.priority === 'Critical'
-                            ? 'bg-red-100 text-red-800'
+                            ? 'bg-red-100 text-red-800 border border-red-200'
                             : challenge.severity === 'High' || challenge.priority === 'High'
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-blue-100 text-blue-800'
+                            ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                            : 'bg-blue-100 text-blue-800 border border-blue-200'
                         }`}>
-                          Severity: {challenge.severity || challenge.priority || 'High'}
+                          Priority: {challenge.severity || challenge.priority || 'Medium'}
                         </span>
+
+                        {/* 8. Current Status */}
+                        <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-md ${
+                          (challenge.status as string) === 'Closed'
+                            ? 'bg-slate-200 text-slate-800'
+                            : (challenge.status as string) === 'Resolved' || (challenge.status as string) === 'Resolution Submitted'
+                            ? 'bg-emerald-100 text-emerald-900 border border-emerald-200'
+                            : (challenge.status as string) === 'Reopened'
+                            ? 'bg-rose-100 text-rose-900 border border-rose-200 font-black'
+                            : (challenge.status as string) === 'In Progress' || (challenge.authorityStatus as string) === 'Work In Progress'
+                            ? 'bg-blue-100 text-blue-900 border border-blue-200'
+                            : 'bg-amber-100 text-amber-900 border border-amber-200'
+                        }`}>
+                          Status: {challenge.status}
+                        </span>
+
+                        {/* Reopen Counter Badge */}
+                        {reopenCount > 0 && (
+                          <span className="text-[11px] font-black px-2 py-0.5 rounded-md bg-orange-100 text-orange-800 border border-orange-200">
+                            Complaint Reopened: {reopenCount} / 3
+                          </span>
+                        )}
                       </div>
-                      <span className="text-xs text-slate-400 font-medium">{challenge.reportedAt}</span>
+
+                      {/* 9. Submitted Date */}
+                      <span className="text-xs text-slate-500 font-medium flex items-center gap-1">
+                        <Calendar className="w-3.5 h-3.5 text-slate-400" />
+                        <span>Submitted: {formatDate(challenge.reportedAt || challenge.createdAt)}</span>
+                      </span>
                     </div>
 
-                    {/* Problem Title & Location */}
+                    {/* 4. Issue Title & Description */}
                     <div>
-                      <h4 className="text-lg font-bold text-slate-900 leading-snug">{challenge.title}</h4>
-                      <div className="text-xs text-slate-500 mt-1 flex items-center gap-1.5">
-                        <MapPin className="w-3.5 h-3.5 text-slate-400" />
-                        <span>{challenge.village && challenge.village !== 'Not provided' ? `${challenge.village}, ` : ''}{challenge.district}</span>
+                      <h4 className="text-lg font-black text-slate-900 leading-snug">{challenge.title}</h4>
+                      <p className="text-xs text-slate-700 mt-1 leading-relaxed line-clamp-3">
+                        {challenge.description}
+                      </p>
+                    </div>
+
+                    {/* 11-FIELD DETAILS GRID: Department, Area, SLA Badge, Anonymized Officer */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs bg-slate-50 p-3.5 rounded-xl border border-slate-200">
+                      {/* 5. Assigned Department */}
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block flex items-center gap-1">
+                          <Building2 className="w-3 h-3 text-slate-400" />
+                          Department
+                        </span>
+                        <div className="font-bold text-slate-900 mt-0.5 line-clamp-1">
+                          {challenge.assignedDepartment || challenge.currentAuthority || 'Public Works & Municipal Services'}
+                        </div>
+                      </div>
+
+                      {/* 6. Area / Jurisdiction */}
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block flex items-center gap-1">
+                          <MapPin className="w-3 h-3 text-slate-400" />
+                          Area / Jurisdiction
+                        </span>
+                        <div className="font-bold text-slate-900 mt-0.5 line-clamp-1">
+                          {challenge.area || (challenge.village && challenge.village !== 'Not provided' ? `${challenge.village}, ${challenge.district}` : challenge.district || 'Jharkhand')}
+                        </div>
+                      </div>
+
+                      {/* 10. SLA Badge & Deadline */}
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block flex items-center gap-1">
+                          <Clock className="w-3 h-3 text-slate-400" />
+                          Statutory SLA
+                        </span>
+                        <div className="flex items-center gap-1.5 mt-1">
+                          <span className={`px-2 py-0.5 rounded text-[10px] font-black ${
+                            slaStatus === 'COMPLETED' ? 'bg-blue-100 text-blue-800' :
+                            slaStatus === 'BREACHED' ? 'bg-red-100 text-red-800 animate-pulse' :
+                            slaStatus === 'DUE_SOON' ? 'bg-amber-100 text-amber-800' :
+                            'bg-emerald-100 text-emerald-800'
+                          }`}>
+                            {slaStatus}
+                          </span>
+                          <span className="text-[11px] text-slate-600 font-medium">
+                            {slaRemaining.label}
+                          </span>
+                        </div>
+                      </div>
+
+                      {/* 11. Anonymized Assigned Officer Title */}
+                      <div>
+                        <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block flex items-center gap-1">
+                          <ShieldCheck className="w-3 h-3 text-slate-400" />
+                          Assigned Officer
+                        </span>
+                        <div className="font-bold text-emerald-800 mt-0.5 line-clamp-1">
+                          {challenge.assignedOfficerTitle || (challenge.assignedToName ? 'Designated Field Officer' : 'Assigned Departmental Officer')}
+                        </div>
+                        <div className="text-[10px] text-slate-400">Official Field Staff</div>
                       </div>
                     </div>
 
-                    {/* Original Complaint Text */}
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-700 leading-relaxed">
-                      <span className="font-bold text-slate-900 block mb-1">📝 Original Problem Description:</span>
-                      <p className="line-clamp-3">{challenge.description}</p>
-                    </div>
+                    {/* CITIZEN RESOLUTION VERIFICATION CARD (When proof is submitted) */}
+                    {isProofSubmitted && (
+                      <div className="bg-gradient-to-br from-emerald-50/80 via-white to-teal-50/40 rounded-xl border-2 border-emerald-300 p-4 sm:p-5 shadow-xs space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-100 pb-2.5">
+                          <div className="flex items-center gap-2">
+                            <span className="w-6 h-6 rounded-full bg-emerald-600 text-white flex items-center justify-center font-bold text-xs">
+                              ✓
+                            </span>
+                            <div>
+                              <h5 className="text-sm font-black text-emerald-950 leading-tight">
+                                Official Resolution Evidence Submitted
+                              </h5>
+                              <p className="text-[11px] text-emerald-700">
+                                Designated government team has submitted ground proof of work completion.
+                              </p>
+                            </div>
+                          </div>
+                          <span className="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-900 font-mono text-[11px] font-black">
+                            CITIZEN VERIFICATION ACTIVE
+                          </span>
+                        </div>
 
-                    {/* Dual/Triple Track Status Grid */}
+                        {/* Evidence Photos: Before vs After with GPS & Tamper-Proof Stamp */}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                          {/* Before Photo */}
+                          <div className="p-3 bg-white rounded-xl border border-slate-200">
+                            <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1.5 flex items-center gap-1">
+                              <Camera className="w-3 h-3 text-slate-400" />
+                              📷 Original Citizen Evidence (Before)
+                            </span>
+                            {beforePhoto ? (
+                              <img
+                                src={beforePhoto}
+                                alt="Before Problem Evidence"
+                                className="w-full h-36 object-cover rounded-lg border border-slate-100"
+                              />
+                            ) : (
+                              <div className="h-36 flex items-center justify-center text-slate-400 italic text-xs bg-slate-50 rounded-lg">
+                                No before photo attached
+                              </div>
+                            )}
+                          </div>
+
+                          {/* After Photo (Resolution Evidence) */}
+                          <div className="p-3 bg-white rounded-xl border-2 border-emerald-200 shadow-xs">
+                            <span className="text-[10px] font-bold text-emerald-700 uppercase block mb-1.5 flex items-center gap-1">
+                              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                              ✅ Official Resolution Evidence (After)
+                            </span>
+                            {afterPhoto ? (
+                              <div className="relative group">
+                                <img
+                                  src={afterPhoto}
+                                  alt="Official After Resolution Evidence"
+                                  className="w-full h-36 object-cover rounded-lg border border-emerald-200"
+                                />
+                                <div className="absolute bottom-2 left-2 right-2 bg-slate-950/80 backdrop-blur-xs text-white text-[9px] px-2 py-1 rounded font-mono truncate">
+                                  📍 {displayGps}
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="h-36 flex items-center justify-center text-emerald-700 italic text-xs bg-emerald-50/50 rounded-lg text-center px-4">
+                                Resolution reported by field team.
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {/* Resolution Compliance Metadata */}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs bg-white p-3 rounded-lg border border-emerald-200">
+                          <div>
+                            <span className="text-[10px] text-slate-400 font-bold block">VERIFIED GPS LOCATION</span>
+                            <span className="font-mono font-bold text-slate-800 text-[11px] truncate block">
+                              {displayGps}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-400 font-bold block">RESOLUTION TIMESTAMP</span>
+                            <span className="font-semibold text-slate-800 text-[11px] block">
+                              {challenge.resolvedAt ? formatDate(challenge.resolvedAt) : latestTimeline?.date || 'Recent Field Submission'}
+                            </span>
+                          </div>
+                          <div>
+                            <span className="text-[10px] text-slate-400 font-bold block">OFFICER NOTES</span>
+                            <span className="text-slate-700 text-[11px] line-clamp-2 block">
+                              {challenge.resolutionNotes || latestTimeline?.notes || 'Statutory resolution completed in accordance with quality standards.'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Citizen Action Verification Buttons */}
+                        {(challenge.status as string) !== 'Closed' && (
+                          <div className="pt-2 border-t border-emerald-200/70 space-y-3">
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <p className="text-xs text-slate-600 font-medium">
+                                Has the problem been resolved satisfactorily on the ground?
+                              </p>
+                              <div className="flex items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleConfirmCitizenResolution(challenge.id)}
+                                  disabled={isSubmittingVerification}
+                                  className="px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-black rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  <Check className="w-4 h-4" />
+                                  <span>{isSubmittingVerification && verifyingChallengeId === challenge.id ? 'Confirming...' : 'Confirm Resolution'}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    if (reopenCount >= 3) {
+                                      alert('This complaint has reached the maximum statutory limit of 3 reopens and is escalated to the State Apex Authority.');
+                                      return;
+                                    }
+                                    setReopenModalChallengeId(isReopenModalOpen ? null : challenge.id);
+                                  }}
+                                  disabled={isSubmittingVerification}
+                                  className={`px-4 py-2 text-xs font-black rounded-xl transition shadow-xs flex items-center gap-1.5 cursor-pointer ${
+                                    isReopenModalOpen
+                                      ? 'bg-slate-200 text-slate-700'
+                                      : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                                  }`}
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" />
+                                  <span>{isReopenModalOpen ? 'Cancel' : 'Reject / Reopen'}</span>
+                                </button>
+                              </div>
+                            </div>
+
+                            {/* REOPEN INPUT FORM (Expanded when citizen clicks Reject / Reopen) */}
+                            {isReopenModalOpen && (
+                              <div className="bg-rose-50/90 border border-rose-200 rounded-xl p-3.5 space-y-3 animate-in fade-in duration-150">
+                                <div className="flex items-center justify-between">
+                                  <span className="text-xs font-black text-rose-900 flex items-center gap-1.5">
+                                    <AlertTriangle className="w-4 h-4 text-rose-600" />
+                                    <span>Reopen Complaint (Attempt {reopenCount + 1} of 3)</span>
+                                  </span>
+                                  {reopenCount >= 1 && (
+                                    <span className="text-[10px] font-black px-2 py-0.5 rounded bg-rose-200 text-rose-950">
+                                      ⚠️ Next action triggers Department Supervisor Review
+                                    </span>
+                                  )}
+                                </div>
+
+                                <textarea
+                                  value={reopenFeedback}
+                                  onChange={(e) => setReopenFeedback(e.target.value)}
+                                  placeholder="Describe specifically why this resolution is unacceptable or incomplete (e.g. 'Pothole still visible', 'Debris not cleared', 'Water supply pressure still zero')..."
+                                  rows={2}
+                                  className="w-full p-2.5 bg-white border border-rose-300 rounded-lg text-xs text-slate-800 placeholder-slate-400 focus:outline-hidden focus:ring-2 focus:ring-rose-500"
+                                />
+
+                                <div className="flex items-center justify-end gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setReopenModalChallengeId(null);
+                                      setReopenFeedback('');
+                                    }}
+                                    className="px-3 py-1.5 text-xs text-slate-600 hover:text-slate-900 font-semibold"
+                                  >
+                                    Cancel
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleReopenCitizenResolution(challenge.id)}
+                                    disabled={isSubmittingVerification || !reopenFeedback.trim()}
+                                    className="px-4 py-1.5 bg-rose-700 hover:bg-rose-800 text-white text-xs font-black rounded-lg transition shadow-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                  >
+                                    <RotateCcw className="w-3.5 h-3.5" />
+                                    <span>{isSubmittingVerification ? 'Submitting...' : 'Submit Reopen & Alert Supervisor'}</span>
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Dual/Triple Track Status Summary */}
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-                      {/* 1. Statutory Ground Authority with Hierarchy & SLA Escalation */}
+                      {/* Statutory Authority Ground Track */}
                       <div className={`p-3 rounded-xl border ${
-                        challenge.isEscalated
-                          ? 'bg-rose-50/70 border-rose-300'
-                          : 'bg-amber-50/70 border-amber-200/80'
+                        challenge.isEscalated ? 'bg-rose-50/70 border-rose-300' : 'bg-amber-50/70 border-amber-200/80'
                       }`}>
                         <div className="flex items-center justify-between gap-1">
                           <span className="text-[10px] font-bold text-amber-900 uppercase tracking-wider block">
-                            🏛️ Ground Authority
+                            🏛️ Statutory Authority
                           </span>
                           <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold ${
                             challenge.currentAuthorityLevel === 'state' ? 'bg-purple-200 text-purple-950' :
@@ -1133,54 +1521,32 @@ export const UserProfileView: React.FC = () => {
                              'L0 Local Unit'}
                           </span>
                         </div>
-
                         <div className="font-bold text-slate-900 mt-1 line-clamp-1">
                           {challenge.currentAuthority || challenge.assignedAuthority || 'Assigned to Local Field Authority'}
                         </div>
-
                         <div className="mt-1 flex items-center justify-between gap-1">
-                          <div className="flex items-center gap-1">
-                            <span className="text-slate-600 text-[11px]">Status:</span>
-                            <span className={`font-bold px-1.5 py-0.5 rounded text-[10px] ${
-                              challenge.authorityStatus === 'Resolved' || challenge.authorityStatus === 'Verified'
-                                ? 'bg-emerald-200 text-emerald-900'
-                                : challenge.authorityStatus === 'Work In Progress'
-                                ? 'bg-purple-200 text-purple-900'
-                                : 'bg-amber-200 text-amber-900'
-                            }`}>
-                              {challenge.authorityStatus || 'Assigned'}
-                            </span>
-                          </div>
-                          {challenge.isEscalated && (
-                            <span className="px-1.5 py-0.5 rounded bg-rose-600 text-white font-black text-[9px] animate-pulse">
-                              ESCALATED
-                            </span>
-                          )}
+                          <span className="text-slate-600 text-[11px]">Lifecycle:</span>
+                          <span className={`font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                            challenge.authorityStatus === 'Resolved' || challenge.authorityStatus === 'Verified'
+                              ? 'bg-emerald-200 text-emerald-900'
+                              : challenge.authorityStatus === 'Work In Progress'
+                              ? 'bg-purple-200 text-purple-900'
+                              : 'bg-amber-200 text-amber-900'
+                          }`}>
+                            {challenge.authorityStatus || 'Assigned'}
+                          </span>
                         </div>
-
-                        {challenge.slaDeadline && (
-                          <div className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
-                            <Clock className="w-3 h-3 text-slate-400" />
-                            <span>SLA: {new Date(challenge.slaDeadline).toLocaleDateString()}</span>
-                          </div>
-                        )}
-
-                        {challenge.authorityActionRequired && (
-                          <div className="text-[11px] text-slate-600 mt-1 line-clamp-2">
-                            {challenge.authorityActionRequired}
-                          </div>
-                        )}
                       </div>
 
-                      {/* 2. University R&D */}
+                      {/* University R&D Track */}
                       <div className="p-3 rounded-xl bg-blue-50/70 border border-blue-200/80">
                         <span className="text-[10px] font-bold text-blue-900 uppercase tracking-wider block">
                           🎓 University R&D Track
                         </span>
-                        <div className="font-bold text-slate-900 mt-1">
-                          {challenge.assignedUniversity || 'BIT Mesra / University Labs'}
+                        <div className="font-bold text-slate-900 mt-1 line-clamp-1">
+                          {challenge.assignedUniversity || 'BIT Mesra / Jharkhand Technical Universities'}
                         </div>
-                        <div className="mt-1 flex items-center gap-1">
+                        <div className="mt-1 flex items-center justify-between gap-1">
                           <span className="text-slate-600 text-[11px]">Milestone:</span>
                           <span className="font-bold text-blue-800 bg-blue-200/80 px-1.5 py-0.5 rounded text-[10px]">
                             {challenge.rdStatus || 'Matched'}
@@ -1188,77 +1554,16 @@ export const UserProfileView: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* 3. Scientist R&D Track (if eligible) */}
-                      {challenge.isScientistRdEligible ? (
-                        <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200/80 sm:col-span-2 lg:col-span-1">
-                          <span className="text-[10px] font-bold text-purple-900 uppercase tracking-wider block">
-                            🔬 Verified Scientist R&D Track
-                          </span>
-                          <div className="font-bold text-slate-900 mt-1">
-                            {challenge.scientistRdStatus || 'R&D Opportunity Open'}
-                          </div>
-                          {challenge.requiredResearchExpertise && challenge.requiredResearchExpertise.length > 0 && (
-                            <div className="text-[11px] text-purple-800 mt-1 line-clamp-1">
-                              Expertise: {challenge.requiredResearchExpertise.slice(0, 2).join(', ')}
-                            </div>
-                          )}
+                      {/* Scientist R&D Track */}
+                      <div className="p-3 rounded-xl bg-purple-50/70 border border-purple-200/80 sm:col-span-2 lg:col-span-1">
+                        <span className="text-[10px] font-bold text-purple-900 uppercase tracking-wider block">
+                          🔬 Scientist R&D Track
+                        </span>
+                        <div className="font-bold text-slate-900 mt-1 line-clamp-1">
+                          {challenge.isScientistRdEligible ? (challenge.scientistRdStatus || 'R&D Candidate') : 'Non-R&D Track'}
                         </div>
-                      ) : (
-                        <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 sm:col-span-2 lg:col-span-1">
-                          <span className="text-[10px] font-bold text-slate-500 uppercase tracking-wider block">
-                            Overall Challenge Stage
-                          </span>
-                          <div className="font-bold text-emerald-800 mt-1">
-                            {challenge.status}
-                          </div>
-                          <div className="text-[11px] text-slate-500 mt-1">
-                            Impact Score: {challenge.impactScore}/100
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    {/* BEFORE / AFTER EVIDENCE PREVIEW */}
-                    <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                      <div className="font-bold text-slate-800 mb-2 flex items-center gap-1.5">
-                        <Camera className="w-3.5 h-3.5 text-slate-600" />
-                        <span>Resolution Evidence (Before & After)</span>
-                      </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        {/* Before Photo */}
-                        <div className="p-2.5 rounded-lg bg-white border border-slate-200">
-                          <span className="text-[10px] font-bold text-slate-500 uppercase block mb-1">
-                            📷 BEFORE (Original Citizen Evidence)
-                          </span>
-                          {beforePhoto ? (
-                            <img
-                              src={beforePhoto}
-                              alt="Before Problem Evidence"
-                              className="w-full h-28 object-cover rounded-md border border-slate-100"
-                            />
-                          ) : (
-                            <div className="h-20 flex items-center justify-center text-slate-400 italic text-[11px] bg-slate-50 rounded">
-                              No photo attached by citizen
-                            </div>
-                          )}
-                        </div>
-
-                        {/* After Photo */}
-                        <div className="p-2.5 rounded-lg bg-white border border-slate-200">
-                          <span className="text-[10px] font-bold text-emerald-700 uppercase block mb-1">
-                            ✅ AFTER (Official Resolution Evidence)
-                          </span>
-                          {afterPhoto ? (
-                            <img
-                              src={afterPhoto}
-                              alt="After Resolution Evidence"
-                              className="w-full h-28 object-cover rounded-md border border-emerald-200"
-                            />
-                          ) : (
-                            <div className="h-20 flex items-center justify-center text-slate-500 italic text-[11px] bg-slate-50 rounded text-center px-2">
-                              Resolution evidence not uploaded yet.
-                            </div>
-                          )}
+                        <div className="text-[11px] text-purple-800 mt-1">
+                          {challenge.isScientistRdEligible ? 'Expertise: Environmental / Civil' : `Impact: ${challenge.impactScore || 75}/100`}
                         </div>
                       </div>
                     </div>
@@ -1275,18 +1580,6 @@ export const UserProfileView: React.FC = () => {
                             <strong>{new Date(esc.escalatedAt).toLocaleDateString()}:</strong> Escalated from {esc.fromAuthority} to <strong>{esc.toAuthority}</strong> (Tier {esc.toLevel}) — <em>{esc.reason}</em>
                           </div>
                         ))}
-                      </div>
-                    )}
-
-                    {/* Latest Progress Milestone Snippet */}
-                    {latestTimeline && (
-                      <div className="text-xs p-2.5 rounded-lg bg-emerald-50/60 border border-emerald-100 text-emerald-950 flex items-start gap-2">
-                        <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
-                        <div>
-                          <span className="font-bold">Latest Update ({latestTimeline.date}): </span>
-                          <span>{latestTimeline.notes}</span>
-                          <span className="text-slate-500 text-[10px] ml-1.5">— {latestTimeline.actor}</span>
-                        </div>
                       </div>
                     )}
 

@@ -32,6 +32,7 @@ export type ActiveView =
   | 'government'
   | 'scientist'
   | 'scientist-dashboard'
+  | 'admin'
   | 'impact-stories'
   | 'search'
   | 'profile'
@@ -64,7 +65,9 @@ export interface AppContextType {
   setIsLoginModalOpen: (open: boolean) => void;
   loginModalMode: 'login' | 'register' | 'forgot';
   setLoginModalMode: (mode: 'login' | 'register' | 'forgot') => void;
-  openLoginModal: (mode?: 'login' | 'register' | 'forgot') => void;
+  loginModalInitialRole?: UserRole;
+  setLoginModalInitialRole?: (role?: UserRole) => void;
+  openLoginModal: (mode?: 'login' | 'register' | 'forgot', initialRole?: UserRole) => void;
   pendingAction: PendingAction;
   setPendingAction: (action: PendingAction) => void;
   triggerChallengeSubmission: () => void;
@@ -89,7 +92,9 @@ export interface AppContextType {
     status: string,
     actionRequired?: string,
     evidence?: string[],
-    notes?: string
+    notes?: string,
+    assignedDepartment?: string,
+    assignedAuthority?: string
   ) => Promise<void>;
   updateRdStatus: (
     problemId: string,
@@ -112,6 +117,7 @@ export interface AppContextType {
   setActiveProfileTab: (tab: ProfileTab) => void;
   openProfile: (tab?: ProfileTab) => void;
   refreshCurrentUser: () => Promise<void>;
+  reloadChallengesAndNotifications: () => Promise<void>;
   resetToDefaultData: () => void;
 }
 
@@ -126,11 +132,15 @@ export function resolvePortalForRole(role: string | null | undefined): ActiveVie
     case 'university':
       return 'university';
     case 'government':
+    case 'government_employee':
       return 'government';
     case 'industry':
       return 'industry';
     case 'scientist':
       return 'scientist-dashboard';
+    case 'admin':
+    case 'super_admin':
+      return 'admin';
     case 'citizen':
       return 'profile';
     default:
@@ -191,7 +201,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const [activeView, setActiveView] = useState<ActiveView>(() => {
+  const [activeView, setActiveViewRaw] = useState<ActiveView>(() => {
+    if (typeof window !== 'undefined') {
+      const pathname = window.location.pathname.toLowerCase();
+      if (pathname === '/admin' || pathname === '/admin/login') {
+        return 'admin';
+      }
+    }
     if (currentUser?.role && currentUser.role.toLowerCase().trim() !== 'citizen') {
       const portal = resolvePortalForRole(currentUser.role);
       if (portal) return portal;
@@ -207,10 +223,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [isLoginModalOpen, setIsLoginModalOpen] = useState<boolean>(false);
   const [loginModalMode, setLoginModalMode] = useState<'login' | 'register' | 'forgot'>('login');
+  const [loginModalInitialRole, setLoginModalInitialRole] = useState<UserRole | undefined>(undefined);
   const [pendingAction, setPendingAction] = useState<PendingAction>(null);
 
-  const openLoginModal = (mode: 'login' | 'register' | 'forgot' = 'login') => {
+  const openLoginModal = (mode: 'login' | 'register' | 'forgot' = 'login', initialRole?: UserRole) => {
     setLoginModalMode(mode);
+    if (initialRole) {
+      setLoginModalInitialRole(initialRole);
+    }
     setIsLoginModalOpen(true);
   };
 
@@ -224,6 +244,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveProfileTab(tab);
     setActiveView('profile');
   };
+
+  // Sync with browser URL pathname on mount and popstate for /admin and /admin/login
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      const pathname = window.location.pathname.toLowerCase();
+      if (pathname === '/admin' || pathname === '/admin/login') {
+        setActiveViewRaw('admin');
+        setIsLoginModalOpen(false);
+      }
+
+      const handlePopState = () => {
+        const path = window.location.pathname.toLowerCase();
+        if (path === '/admin' || path === '/admin/login') {
+          setActiveViewRaw('admin');
+          setIsLoginModalOpen(false);
+        }
+      };
+      window.addEventListener('popstate', handlePopState);
+      return () => window.removeEventListener('popstate', handlePopState);
+    }
+  }, []);
 
   const refreshCurrentUser = async () => {
     try {
@@ -243,7 +284,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Authoritative session rehydration directly from server
   useEffect(() => {
     let isMounted = true;
     const rehydrateSession = async () => {
@@ -263,7 +303,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
             setCurrentUser(null);
             setRole('citizen');
-            setActiveView('home');
+            setActiveViewRaw('home');
             return;
           }
 
@@ -282,8 +322,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             sessionStorage.setItem(SESSION_STORAGE_KEY_USER, JSON.stringify(normalizedProfile));
           }
 
-          // If user is a stakeholder (student, govt, univ, etc.) and currently in visitor home or citizen report, automatically route to their dedicated portal
-          setActiveView((current) => {
+          setActiveViewRaw((current) => {
             if (normRole !== 'citizen') {
               if (current === 'home' || current === 'report') {
                 return validPortal;
@@ -338,7 +377,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const handleSetActiveView = (view: ActiveView) => {
-    // 1. Unauthenticated gate: Private role dashboards, report wizard, innovation flow, and profile require authentication
+    // 1. Sync browser URL pathname when navigating to/from admin portal
+    if (typeof window !== 'undefined') {
+      if (view === 'admin') {
+        const curPath = window.location.pathname.toLowerCase();
+        if (curPath !== '/admin' && curPath !== '/admin/login') {
+          window.history.pushState(null, '', '/admin');
+        }
+      } else if (window.location.pathname.toLowerCase() === '/admin' || window.location.pathname.toLowerCase() === '/admin/login') {
+        window.history.pushState(null, '', '/');
+      }
+    }
+
+    // 2. Unauthenticated gate: Private role dashboards, report wizard, innovation flow, and profile require authentication
     if (
       (view === 'report' ||
         view === 'contribute-idea' ||
@@ -359,37 +410,94 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    // 2. Role-based authorization gate: Prevent unauthorized access to privileged stakeholder operations
+    // If unauthenticated user navigates to admin, allow AdminDashboard to render its administrative gate
+    if (view === 'admin' && !currentUser) {
+      setActiveViewRaw('admin');
+      return;
+    }
+
+    // 3. Role-based authorization gate: Prevent unauthorized access to privileged stakeholder operations
     if (currentUser) {
       const userRole = (currentUser.role || '').toLowerCase().trim();
       const userPortal = resolvePortalForRole(userRole) || 'home';
 
       // Disallow non-citizens from opening the citizen complaint creation wizard
       if (view === 'report' && userRole !== 'citizen') {
-        setActiveView(userPortal);
+        setActiveViewRaw(userPortal);
         return;
       }
 
-      if (view === 'government' && userRole !== 'government') {
-        setActiveView(userPortal);
+      // If a non-admin navigates to admin, allow AdminDashboard to show the administrative gate
+      if (view === 'admin' && userRole !== 'admin' && userRole !== 'super_admin') {
+        setActiveViewRaw('admin');
         return;
       }
-      if (view === 'university' && userRole !== 'university' && userRole !== 'government') {
-        setActiveView(userPortal);
+
+      // Government portal restricted to government employees & admins
+      if (view === 'government' && userRole !== 'government_employee' && userRole !== 'government' && userRole !== 'admin' && userRole !== 'super_admin') {
+        setActiveViewRaw(userPortal);
         return;
       }
-      if (view === 'industry' && userRole !== 'industry' && userRole !== 'government') {
-        setActiveView(userPortal);
+      if (view === 'university' && userRole !== 'university' && userRole !== 'admin') {
+        setActiveViewRaw(userPortal);
         return;
       }
-      if ((view === 'scientist' || view === 'scientist-dashboard') && userRole !== 'scientist' && userRole !== 'government') {
-        setActiveView(userPortal);
+      if (view === 'industry' && userRole !== 'industry' && userRole !== 'admin') {
+        setActiveViewRaw(userPortal);
+        return;
+      }
+      if ((view === 'scientist' || view === 'scientist-dashboard') && userRole !== 'scientist' && userRole !== 'admin') {
+        setActiveViewRaw(userPortal);
         return;
       }
     }
 
-    setActiveView(view);
+    setActiveViewRaw(view);
   };
+
+  const setActiveView = handleSetActiveView;
+
+  const [problems, setProblems] = useState<Problem[]>(INITIAL_PROBLEMS);
+  const [notifications, setNotifications] = useState<Notification[]>(INITIAL_NOTIFICATIONS);
+
+  // Authoritative challenges and notifications reloader from backend
+  const reloadChallengesAndNotifications = async () => {
+    try {
+      const [fetchedProblems, fetchedNotifs] = await Promise.all([
+        ApiClient.getChallenges(),
+        ApiClient.getNotifications(),
+      ]);
+      if (Array.isArray(fetchedProblems)) {
+        setProblems(fetchedProblems);
+      }
+      if (Array.isArray(fetchedNotifs)) {
+        setNotifications(fetchedNotifs);
+      }
+    } catch (err) {
+      console.warn('Failed to reload challenges and notifications:', err);
+    }
+  };
+
+  // Fetch real data from persistent backend on mount
+  useEffect(() => {
+    let isMounted = true;
+    setIsLoading(true);
+
+    const loadData = async () => {
+      try {
+        await reloadChallengesAndNotifications();
+      } catch (err) {
+        console.error('Initial data load from backend failed:', err);
+      } finally {
+        if (isMounted) setIsLoading(false);
+      }
+    };
+
+    loadData();
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
   const login = (profile: UserProfile) => {
     if (!profile || !profile.role) {
@@ -422,8 +530,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore
     }
 
-    // Refresh profile in background
+    // Refresh profile and reload challenges/notifications for newly authenticated user
     refreshCurrentUser();
+    reloadChallengesAndNotifications();
 
     if (pendingAction) {
       if (pendingAction.type === 'report') {
@@ -485,6 +594,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentUser(null);
     setRole('citizen');
     setPendingAction(null);
+    setSelectedProblemId(null);
+    setNotifications([]);
     try {
       if (typeof window !== 'undefined') {
         sessionStorage.removeItem(SESSION_STORAGE_KEY_USER);
@@ -495,41 +606,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore
     }
+    // Reload public challenges and reset user-specific endorsement states
+    reloadChallengesAndNotifications();
     setActiveView('home');
   };
-
-  const [problems, setProblems] = useState<Problem[]>(INITIAL_PROBLEMS);
-  const [notifications, setNotifications] = useState<Notification[]>(INITIAL_NOTIFICATIONS);
-
-  // Fetch real data from persistent backend on mount
-  useEffect(() => {
-    let isMounted = true;
-    setIsLoading(true);
-
-    const loadData = async () => {
-      try {
-        const [fetchedProblems, fetchedNotifs] = await Promise.all([
-          ApiClient.getChallenges(),
-          ApiClient.getNotifications(),
-        ]);
-        if (isMounted) {
-          setProblems(fetchedProblems);
-          if (fetchedNotifs && fetchedNotifs.length > 0) {
-            setNotifications(fetchedNotifs);
-          }
-        }
-      } catch (err) {
-        console.error('Initial data load from backend failed:', err);
-      } finally {
-        if (isMounted) setIsLoading(false);
-      }
-    };
-
-    loadData();
-    return () => {
-      isMounted = false;
-    };
-  }, []);
 
   // Calculate dynamic district statistics strictly from real stored problems
   const districts: DistrictData[] = React.useMemo(() => {
@@ -643,11 +723,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setProblems((prev) =>
       prev.map((p) => {
         if (p.id === problemId) {
-          const updatedMatches = (Array.isArray(p.solutionMatches) ? p.solutionMatches : []).map((m) =>
-            m && m.universityName && typeof m.universityName === 'string' && m.universityName.includes(universityName)
-              ? { ...m, status: 'Accepted' as const, facultyMentor }
-              : m
+          const matchedAny = (Array.isArray(p.solutionMatches) ? p.solutionMatches : []).some(
+            (m) => m && m.universityName && typeof m.universityName === 'string' && m.universityName.includes(universityName)
           );
+
+          const updatedMatches = matchedAny
+            ? (p.solutionMatches || []).map((m) =>
+                m && m.universityName && typeof m.universityName === 'string' && m.universityName.includes(universityName)
+                  ? { ...m, status: 'Accepted' as const, facultyMentor }
+                  : m
+              )
+            : [
+                ...(p.solutionMatches || []),
+                {
+                  universityName,
+                  department: 'Academic R&D / Innovation Cell',
+                  matchScore: 95,
+                  reason: 'Direct voluntary opt-in by academic institution',
+                  status: 'Accepted' as const,
+                  facultyMentor,
+                },
+              ];
 
           const updatedTimeline: TimelineUpdate[] = [
             ...(p.timelineUpdates || []),
@@ -655,14 +751,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               stage: 'University Assigned' as LifecycleStage,
               date: new Date().toISOString().split('T')[0],
               actor: `${universityName} Innovation Cell`,
-              notes: `Challenge accepted by ${universityName}. Project mentor assigned: ${facultyMentor}.`,
+              notes: `Challenge voluntarily accepted by ${universityName}. Project mentor assigned: ${facultyMentor}.`,
             },
           ];
 
           return {
             ...p,
-            status: 'University Assigned',
+            status: p.status === 'Submitted' || p.status === 'Reported' ? 'University Assigned' : p.status,
             assignedUniversity: universityName,
+            rdStatus: 'Matched' as const,
             solutionMatches: updatedMatches,
             timelineUpdates: updatedTimeline,
           };
@@ -826,17 +923,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // 6.1 UPDATE GROUND AUTHORITY IMPLEMENTATION STATUS
+  // 6.1 UPDATE GROUND AUTHORITY IMPLEMENTATION STATUS & DEPARTMENT ASSIGNMENT
   const updateAuthorityStatus = async (
     problemId: string,
     status: string,
     actionRequired?: string,
     evidence?: string[],
-    notes?: string
+    notes?: string,
+    assignedDepartment?: string,
+    assignedAuthority?: string
   ): Promise<void> => {
     const actor = currentUser
       ? `${currentUser.name} (${currentUser.role === 'government' ? 'Local Authority' : currentUser.role})`
       : 'Local Authority';
+
+    const deptNote = assignedDepartment ? ` Department assigned/confirmed: "${assignedDepartment}".` : '';
 
     setProblems((prev) =>
       prev.map((p) => {
@@ -849,13 +950,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             authorityStatus: status as any,
             authorityActionRequired: actionRequired !== undefined ? actionRequired : p.authorityActionRequired,
             authorityVerificationEvidence: updatedEvidence,
+            assignedDepartment: assignedDepartment || p.assignedDepartment,
+            authorityDepartment: assignedDepartment || p.authorityDepartment,
+            assignedAuthority: assignedAuthority || p.assignedAuthority,
+            currentAuthority: assignedAuthority || p.currentAuthority,
             timelineUpdates: [
               ...(p.timelineUpdates || []),
               {
                 stage: p.status,
                 date: new Date().toISOString().split('T')[0],
                 actor,
-                notes: notes || `Ground Action Log: Authority status transitioned to "${status}".`,
+                notes: (notes || `Ground Action Log: Authority status transitioned to "${status}".`) + deptNote,
               },
             ],
           };
@@ -871,6 +976,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         evidence,
         notes,
         actor,
+        assignedDepartment,
+        assignedAuthority,
       });
       setProblems((prev) => prev.map((p) => (p.id === problemId ? { ...p, ...updated } : p)));
     } catch (err) {
@@ -1044,6 +1151,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setIsLoginModalOpen,
         loginModalMode,
         setLoginModalMode,
+        loginModalInitialRole,
+        setLoginModalInitialRole,
         openLoginModal,
         pendingAction,
         setPendingAction,
@@ -1074,6 +1183,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setActiveProfileTab,
         openProfile,
         refreshCurrentUser,
+        reloadChallengesAndNotifications,
         resetToDefaultData,
       }}
     >

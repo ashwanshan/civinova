@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { formatPopulation } from '../utils/safeFormat';
+import { IdeaAssessmentCard } from './IdeaAssessmentCard';
 
 export const UniversityDashboard: React.FC = () => {
   const {
@@ -35,6 +36,7 @@ export const UniversityDashboard: React.FC = () => {
     openProblemDetail,
     formStudentTeam,
     advanceLifecycle,
+    acceptProblemByUniversity,
     currentUser,
     setIsLoginModalOpen,
     language,
@@ -43,8 +45,8 @@ export const UniversityDashboard: React.FC = () => {
   const t = useTranslation(language);
 
   const [activeTab, setActiveTab] = useState<
-    'assigned' | 'innovations' | 'partnerships' | 'active' | 'teams' | 'completed' | 'profile'
-  >('assigned');
+    'open' | 'assigned' | 'innovations' | 'partnerships' | 'active' | 'teams' | 'completed' | 'profile'
+  >('open');
 
   // Real Innovations State
   const [innovations, setInnovations] = useState<InnovationSubmission[]>([]);
@@ -54,17 +56,17 @@ export const UniversityDashboard: React.FC = () => {
   const [innovationNextStage, setInnovationNextStage] = useState('Prototype');
   const [innovationStageNotes, setInnovationStageNotes] = useState('');
   const [isUpdatingInnovation, setIsUpdatingInnovation] = useState(false);
+  const [expandedAssessmentId, setExpandedAssessmentId] = useState<string | null>(null);
 
   // Dynamic Team Formation (2 to 6 members)
   const [showTeamModal, setShowTeamModal] = useState<boolean>(false);
   const [selectedProblemForTeam, setSelectedProblemForTeam] = useState<Problem | null>(null);
   const [selectedInnovationForTeam, setSelectedInnovationForTeam] = useState<InnovationSubmission | null>(null);
   const [teamAssociationType, setTeamAssociationType] = useState<'challenge' | 'innovation'>('challenge');
-  const [teamName, setTeamName] = useState<string>('ShikshaTech Innovators');
+  const [teamName, setTeamName] = useState<string>('');
   const [teamMembersList, setTeamMembersList] = useState<TeamMember[]>([
-    { name: 'Aman Kumar', role: 'Team Lead', department: 'ECE & Embedded Systems', institution: 'BIT Mesra' },
-    { name: 'Priya Soren', role: 'Technical / Developer', department: 'Computer Science & AI', institution: 'BIT Mesra' },
-    { name: 'Dr. R. K. Verma', role: 'Faculty Mentor', department: 'Civil Infrastructure', institution: 'BIT Mesra' },
+    { name: '', role: 'Team Lead', department: '', institution: '' },
+    { name: '', role: 'Technical / Developer', department: '', institution: '' },
   ]);
   const [teamFormError, setTeamFormError] = useState<string | null>(null);
   const [isSubmittingTeam, setIsSubmittingTeam] = useState(false);
@@ -120,15 +122,19 @@ export const UniversityDashboard: React.FC = () => {
   const [showMilestoneModal, setShowMilestoneModal] = useState<boolean>(false);
   const [selectedProblemForMilestone, setSelectedProblemForMilestone] = useState<Problem | null>(null);
   const [nextStage, setNextStage] = useState<LifecycleStage>('Prototype');
-  const [milestoneNotes, setMilestoneNotes] = useState<string>('Solar digital classroom kiosk prototype and offline syllabus cache validated. Ready for school installation.');
+  const [milestoneNotes, setMilestoneNotes] = useState<string>('');
+
+  const openChallenges = problems.filter(
+    (p) =>
+      !p.assignedUniversity &&
+      p.authorityStatus !== 'Resolved' &&
+      !p.title?.toLowerCase().includes('incomplete problem report') &&
+      !p.description?.toLowerCase().includes('incomplete problem report')
+  );
 
   const assignedProblems = problems.filter(
     (p) =>
-      (p.status === 'Submitted' ||
-        p.status === 'Reported' ||
-        p.status === 'AI Matched' ||
-        p.status === 'University Assigned') &&
-      Boolean(p.assignedUniversity || (p.solutionMatches && p.solutionMatches.length > 0)) &&
+      Boolean(p.assignedUniversity) &&
       !p.title?.toLowerCase().includes('incomplete problem report') &&
       !p.description?.toLowerCase().includes('incomplete problem report')
   );
@@ -356,7 +362,8 @@ export const UniversityDashboard: React.FC = () => {
       {/* Tabs */}
       <div className="flex border-b border-slate-200 space-x-2 sm:space-x-4 overflow-x-auto">
         {[
-          { id: 'assigned', label: `Assigned & Matched (${assignedProblems.length})` },
+          { id: 'open', label: `Open for Collaboration (${openChallenges.length})` },
+          { id: 'assigned', label: `Accepted R&D (${assignedProblems.length})` },
           { id: 'innovations', label: `Student Innovations (${innovations.length})` },
           { id: 'partnerships', label: `CSR & Industry Partnerships (${allPartnerships.length})` },
           { id: 'active', label: `Active Projects (${activeProjects.length})` },
@@ -377,6 +384,89 @@ export const UniversityDashboard: React.FC = () => {
           </button>
         ))}
       </div>
+
+      {/* TAB 0: Open for Collaboration (Voluntary Opt-In) */}
+      {activeTab === 'open' && (
+        <div className="space-y-4">
+          <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 text-xs text-amber-900 flex items-start gap-3">
+            <span className="text-xl">ℹ️</span>
+            <div>
+              <span className="font-bold block text-amber-950">Voluntary University / Lab Opt-In Model</span>
+              <span>
+                CiviNova strictly does not auto-assign institutions or students to citizen complaints. Review real civic issues below and click <strong>"Interested in Solving / Join Challenge"</strong> to explicitly opt in and mobilize faculty research.
+              </span>
+            </div>
+          </div>
+
+          {openChallenges.length === 0 ? (
+            <div className="bg-white rounded-3xl border border-slate-200 p-12 text-center max-w-xl mx-auto space-y-3">
+              <div className="w-12 h-12 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center mx-auto">
+                <GraduationCap className="w-6 h-6" />
+              </div>
+              <h3 className="text-lg font-bold text-slate-900">No open challenges right now.</h3>
+              <p className="text-xs text-slate-500">
+                All submitted civic complaints have either been joined or resolved.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {openChallenges.map((prob) => (
+                <div
+                  key={prob.id}
+                  className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs hover:shadow-md transition space-y-3 flex flex-col justify-between"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2 mb-2">
+                      <span className="px-2.5 py-0.5 rounded-md bg-indigo-50 text-indigo-800 text-[11px] font-bold border border-indigo-200">
+                        {prob.category || 'Civic Issue'}
+                      </span>
+                      <span className="px-2.5 py-0.5 rounded-md bg-amber-50 text-amber-800 text-xs font-bold border border-amber-200">
+                        Dept: {prob.assignedDepartment || prob.authorityDepartment || prob.department || 'Government Dept'}
+                      </span>
+                    </div>
+
+                    <h3 className="font-bold text-slate-900 text-base leading-snug">
+                      {prob.title}
+                    </h3>
+                    <div className="text-xs text-slate-500 mt-1">
+                      {prob.district || 'Jharkhand'} • {formatPopulation(prob.affectedPopulation ?? prob.populationImpacted)} citizens affected
+                    </div>
+
+                    <p className="text-xs text-slate-600 mt-2 line-clamp-2 leading-relaxed">
+                      {prob.description}
+                    </p>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+                    <button
+                      onClick={() => openProblemDetail(prob.id)}
+                      className="text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      View Full Details
+                    </button>
+
+                    <button
+                      onClick={async () => {
+                        if (!currentUser) {
+                          setIsLoginModalOpen(true);
+                          return;
+                        }
+                        const uniName = currentUser?.organization || currentUser?.name || 'Academic Innovation Cell';
+                        await acceptProblemByUniversity(prob.id, uniName, 'Faculty Coordinator');
+                        confetti({ particleCount: 60, spread: 80 });
+                      }}
+                      className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-xs shadow-xs transition flex items-center space-x-1.5 cursor-pointer"
+                    >
+                      <GraduationCap className="w-4 h-4" />
+                      <span>🎓 Interested in Solving / Join Challenge</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* TAB 1: Assigned Problems */}
       {activeTab === 'assigned' && (
@@ -798,6 +888,14 @@ export const UniversityDashboard: React.FC = () => {
                     <div className="flex items-center gap-2 ml-auto">
                       <button
                         type="button"
+                        onClick={() => setExpandedAssessmentId(expandedAssessmentId === inv.id ? null : inv.id)}
+                        className="px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs transition cursor-pointer flex items-center gap-1.5 shadow-xs"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-indigo-600" />
+                        <span>{expandedAssessmentId === inv.id ? 'Hide Assessment' : 'AI Assessment'}</span>
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => {
                           setSelectedInnovationForTeam(inv);
                           setSelectedProblemForTeam(null);
@@ -823,6 +921,15 @@ export const UniversityDashboard: React.FC = () => {
                       </button>
                     </div>
                   </div>
+
+                  {expandedAssessmentId === inv.id && (
+                    <div className="pt-3 border-t border-slate-100">
+                      <IdeaAssessmentCard
+                        innovationId={inv.id}
+                        onOpenProblem={openProblemDetail}
+                      />
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

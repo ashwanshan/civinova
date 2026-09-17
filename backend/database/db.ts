@@ -18,9 +18,22 @@ import {
   PerformanceLedgerEntry,
   OfficerPerformanceProfile,
   PromotionRecommendationStatus,
+  ComplaintCluster,
+  ClusterStatus,
+  IdeaAiAssessment,
+  IdeaProblemMatch,
+  Department,
+  AuditLog,
+  GeoCameraMedia,
+  ComplaintTask,
+  Priority,
+  AccountApprovalStatus,
+  AccountStatus,
+  UserProfile,
 } from '../../frontend/types';
 import { AuthUser, hashPassword } from '../auth/auth';
 import { calculatePerformanceTier, generatePromotionRecommendation } from '../services/performanceEngine';
+import { calculateSlaStatus } from '../config/slaConfig';
 
 dotenv.config();
 
@@ -58,6 +71,204 @@ let supabase: SupabaseClient | null = null;
 let connectionErrorMessage: string | null = null;
 let initDbPromise: Promise<boolean> | null = null;
 
+export const DEFAULT_DEPARTMENTS: Department[] = [
+  { id: 'dept-pwd', name: 'Public Works Department (PWD)', code: 'PWD', description: 'Roads, bridges, flyovers, potholes, civic construction & physical infrastructure', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-traffic-transport', name: 'Traffic & Transportation', code: 'TRAFFIC_TRANSPORT', description: 'Public transit, bus stops, traffic signals, EV charging & smart mobility', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-municipal', name: 'Municipal Corporation', code: 'MUNICIPAL', description: 'Urban civic works, sanitation, solid waste, street cleaning & municipal services', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-water', name: 'Water Supply Department', code: 'WATER_SUPPLY', description: 'Drinking water pipelines, leakage, supply disruptions, drainage & clean water access', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-drainage', name: 'Drainage & Sewerage Department', code: 'DRAINAGE_SEWERAGE', description: 'Stormwater drains, sewer blockages, waterlogging prevention & underground drainage', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-sanitation', name: 'Sanitation & Waste Management', code: 'SANITATION_WASTE', description: 'Garbage clearance, open dumps, solid waste processing & public hygiene', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-electricity', name: 'Electrical & Street Lighting', code: 'ELECTRICAL_STREET_LIGHTING', description: 'Power grid, transformer faults, transmission wires & streetlighting dark spots', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-horticulture', name: 'Horticulture & Parks Department', code: 'HORTICULTURE_PARKS', description: 'Public parks, community green spaces, roadside tree maintenance & urban greenery', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-environment', name: 'Environment & Pollution Control', code: 'ENVIRONMENT', description: 'Air quality, industrial effluent discharge, tree protection & environmental monitoring', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-animal-control', name: 'Animal Control & Veterinary Services', code: 'ANIMAL_CONTROL', description: 'Stray dog sterilization, cattle management, rabies prevention & animal welfare', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-building-planning', name: 'Building & Town Planning Department', code: 'BUILDING_TOWN_PLANNING', description: 'Building permits, structural safety inspections & master planning', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-encroachment', name: 'Encroachment Removal Wing', code: 'ENCROACHMENT', description: 'Public space clearance, illegal footpath occupation & roadway encroachment removal', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-police', name: 'Police Department', code: 'POLICE', description: 'Law enforcement, public safety, civic security & emergency crime response', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-fire', name: 'Fire & Emergency Services', code: 'FIRE_EMERGENCY', description: 'Fire hazard prevention, commercial fire safety audits & rescue response', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-health', name: 'Health & Family Welfare', code: 'HEALTH', description: 'Primary health centers, hospitals, sanitation inspection & epidemic control', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-pest-control', name: 'Pest & Vector Control Department', code: 'PEST_VECTOR_CONTROL', description: 'Mosquito fogging, dengue/malaria prevention, anti-larval treatment & rodent control', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-commercial-licensing', name: 'Commercial Licensing & Trade', code: 'COMMERCIAL_LICENSING', description: 'Shop establishments, market zoning, commercial health permits & trade licenses', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-signage', name: 'Signage & Road Safety Authority', code: 'SIGNAGE_ROAD_SAFETY', description: 'Traffic signboards, speed limit markers, road reflectors & public wayfinding signs', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-revenue', name: 'Property & Land Revenue Department', code: 'PROPERTY_REVENUE', description: 'Property tax collection, mutation records, land boundaries & revenue administration', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-citizen-services', name: 'Citizen Services & Grievance Cell', code: 'CITIZEN_SERVICES', description: 'Birth/death certificates, public utilities, civic registry & public facilitation centers', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-telecom-digital', name: 'Telecom & Digital Civic Services', code: 'TELECOM_DIGITAL', description: 'Public Wi-Fi, optical fiber laying, mobile tower permissions & e-governance', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-education', name: 'Education & Public Schools Department', code: 'EDUCATION', description: 'Government school infrastructure, classroom facilities, mid-day meals & teachers', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-housing-community', name: 'Housing & Community Development', code: 'HOUSING_COMMUNITY', description: 'Affordable urban housing, community halls & slum rehabilitation schemes', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-sports-recreation', name: 'Sports & Recreation Department', code: 'SPORTS_RECREATION', description: 'Public playgrounds, stadiums, sports centers & youth facilities', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-parking', name: 'Parking Management Authority', code: 'PARKING', description: 'Municipal parking lots, on-street parking regulation & illegal parking management', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-smart-mobility', name: 'Smart Mobility & EV Infrastructure', code: 'SMART_MOBILITY', description: 'Non-motorized transit, EV public charging infrastructure & smart traffic telemetry', status: 'active', createdAt: new Date().toISOString() },
+  { id: 'dept-disaster', name: 'Disaster Management Authority', code: 'DISASTER', description: 'Monsoon flooding, emergency rescue, storm relief & civil defense', status: 'active', createdAt: new Date().toISOString() },
+];
+
+const memoryDepartments: Department[] = [...DEFAULT_DEPARTMENTS];
+const memoryAuditLogs: AuditLog[] = [];
+const memoryGeoMedia: GeoCameraMedia[] = [];
+const memoryComplaintTasks: ComplaintTask[] = [];
+
+export function normalizeDepartmentKey(dept: string): string {
+  if (!dept) return '';
+  const d = dept.trim().toUpperCase();
+  if (d.includes('PWD') || d.includes('PUBLIC WORKS') || d.includes('ROAD')) return 'PWD';
+  if (d.includes('TRAFFIC') || d.includes('TRANSPORT')) return 'TRAFFIC_TRANSPORT';
+  if (d.includes('DRAIN') || d.includes('SEWER')) return 'DRAINAGE_SEWERAGE';
+  if (d.includes('WATER')) return 'WATER_SUPPLY';
+  if (d.includes('GARBAGE') || d.includes('SOLID WASTE') || d.includes('SANITATION')) return 'SANITATION_WASTE';
+  if (d.includes('LIGHT') || d.includes('ELECTRIC') || d.includes('JBVNL')) return 'ELECTRICAL_STREET_LIGHTING';
+  if (d.includes('HORTICULTURE') || d.includes('PARK')) return 'HORTICULTURE_PARKS';
+  if (d.includes('ENVIRONMENT') || d.includes('POLLUTION')) return 'ENVIRONMENT';
+  if (d.includes('ANIMAL') || d.includes('STRAY') || d.includes('CATTLE')) return 'ANIMAL_CONTROL';
+  if (d.includes('BUILDING') || d.includes('TOWN PLANNING')) return 'BUILDING_TOWN_PLANNING';
+  if (d.includes('ENCROACHMENT')) return 'ENCROACHMENT';
+  if (d.includes('POLICE') || d.includes('SAFETY') || d.includes('SECURITY')) return 'POLICE';
+  if (d.includes('FIRE')) return 'FIRE_EMERGENCY';
+  if (d.includes('HEALTH') || d.includes('MEDICAL') || d.includes('HOSPITAL')) return 'HEALTH';
+  if (d.includes('PEST') || d.includes('VECTOR') || d.includes('MOSQUITO')) return 'PEST_VECTOR_CONTROL';
+  if (d.includes('COMMERCIAL') || d.includes('TRADE') || d.includes('SHOP')) return 'COMMERCIAL_LICENSING';
+  if (d.includes('SIGN') || d.includes('ROAD SAFETY')) return 'SIGNAGE_ROAD_SAFETY';
+  if (d.includes('REVENUE') || d.includes('LAND') || d.includes('PROPERTY')) return 'PROPERTY_REVENUE';
+  if (d.includes('CITIZEN') || d.includes('GRIEVANCE')) return 'CITIZEN_SERVICES';
+  if (d.includes('TELECOM') || d.includes('DIGITAL') || d.includes('INTERNET')) return 'TELECOM_DIGITAL';
+  if (d.includes('EDUCATION') || d.includes('SCHOOL')) return 'EDUCATION';
+  if (d.includes('HOUSING') || d.includes('COMMUNITY')) return 'HOUSING_COMMUNITY';
+  if (d.includes('SPORTS') || d.includes('RECREATION')) return 'SPORTS_RECREATION';
+  if (d.includes('PARKING')) return 'PARKING';
+  if (d.includes('MOBILITY')) return 'SMART_MOBILITY';
+  if (d.includes('DISASTER')) return 'DISASTER';
+  if (d.includes('MUNICIPAL')) return 'MUNICIPAL';
+  return d;
+}
+
+export const KNOWN_LOCATION_COORDINATES: Record<string, { lat: number; lng: number }> = {
+  'sector 62': { lat: 28.6280, lng: 77.3649 },
+  'sector 63': { lat: 28.6231, lng: 77.3789 },
+  'sector 64': { lat: 28.6180, lng: 77.3890 },
+  'sector 18': { lat: 28.5708, lng: 77.3260 },
+  'sector 15': { lat: 28.5835, lng: 77.3140 },
+  'sector 16': { lat: 28.5780, lng: 77.3190 },
+  'sector 99': { lat: 28.5250, lng: 77.3850 },
+  'noida': { lat: 28.5355, lng: 77.3910 },
+  'greater noida': { lat: 28.4744, lng: 77.5040 },
+  'ranchi': { lat: 23.3441, lng: 85.3096 },
+  'morabadi': { lat: 23.3850, lng: 85.3250 },
+  'doranda': { lat: 23.3420, lng: 85.3210 },
+  'harmu': { lat: 23.3570, lng: 85.3050 },
+  'bariatu': { lat: 23.3950, lng: 85.3520 },
+  'sukhurhutu': { lat: 23.4200, lng: 85.3100 },
+  'jamshedpur': { lat: 22.8046, lng: 86.2029 },
+  'dhanbad': { lat: 23.7957, lng: 86.4304 },
+  'bokaro': { lat: 23.6693, lng: 86.1511 },
+};
+
+export function resolveCoordinates(nameOrArea = ''): { lat: number; lng: number } | null {
+  const norm = (nameOrArea || '').toLowerCase().trim();
+  if (!norm) return null;
+  for (const [key, coords] of Object.entries(KNOWN_LOCATION_COORDINATES)) {
+    if (norm === key || norm.includes(key) || key.includes(norm)) {
+      return coords;
+    }
+  }
+  return null;
+}
+
+export function haversineDistanceMeters(
+  lat1: number,
+  lon1: number,
+  lat2: number,
+  lon2: number
+): number {
+  const EARTH_RADIUS_METERS = 6371000;
+  const toRadians = (degrees: number) => (degrees * Math.PI) / 180;
+  const dLat = toRadians(lat2 - lat1);
+  const dLon = toRadians(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRadians(lat1)) *
+      Math.cos(toRadians(lat2)) *
+      Math.sin(dLon / 2) *
+      Math.sin(dLon / 2);
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  return Math.round(EARTH_RADIUS_METERS * c);
+}
+
+export function matchJurisdiction(
+  officer: AuthUser,
+  locationStr = '',
+  zoneId = '',
+  areaId = '',
+  coordinates?: { lat: number; lng: number }
+): { matches: boolean; score: number } {
+  const normLocation = (locationStr || '').toLowerCase();
+  const normZone = (zoneId || '').toLowerCase();
+  const normArea = (areaId || '').toLowerCase();
+
+  // 1. Check exact areas in officer's jurisdiction array (highest priority: score 100)
+  const areas = Array.isArray(officer.jurisdiction) ? officer.jurisdiction : [];
+  for (const area of areas) {
+    const a = area.toLowerCase().trim();
+    if (!a) continue;
+    if (
+      (normArea && (normArea === a || normArea.includes(a) || a.includes(normArea))) ||
+      (normLocation && normLocation.includes(a))
+    ) {
+      return { matches: true, score: 100 };
+    }
+  }
+
+  // 2. Check officer's specific areaId (score 90)
+  if (
+    officer.areaId &&
+    (normArea
+      ? officer.areaId.toLowerCase() === normArea || normArea.includes(officer.areaId.toLowerCase())
+      : normLocation.includes(officer.areaId.toLowerCase()))
+  ) {
+    return { matches: true, score: 90 };
+  }
+
+  // 2.5 Coordinate-based proximity to officer's covered areas (score 85)
+  const targetCoords = coordinates || resolveCoordinates(areaId) || resolveCoordinates(locationStr);
+  if (targetCoords && areas.length > 0) {
+    for (const a of areas) {
+      const aCoord = resolveCoordinates(a);
+      if (aCoord) {
+        const distM = haversineDistanceMeters(targetCoords.lat, targetCoords.lng, aCoord.lat, aCoord.lng);
+        if (distM <= 2500) {
+          return { matches: true, score: 85 };
+        }
+      }
+    }
+  }
+
+  // If officer has specific ward/area restrictions and the complaint specifies a specific area that did not match,
+  // do not assign to this officer via broad zone match
+  const hasAreaRestriction = areas.length > 0 || Boolean(officer.areaId);
+  if (hasAreaRestriction && normArea) {
+    return { matches: false, score: 0 };
+  }
+
+  // 3. Check officer's zoneId (score 70)
+  if (
+    officer.zoneId &&
+    (officer.zoneId.toLowerCase() === normZone ||
+      normLocation.includes(officer.zoneId.toLowerCase()))
+  ) {
+    return { matches: true, score: 70 };
+  }
+
+  // 4. Check district / block if in Jharkhand civic structure
+  if (officer.district && normLocation.includes(officer.district.toLowerCase())) {
+    if (officer.block && normLocation.includes(officer.block.toLowerCase())) {
+      return { matches: true, score: 65 };
+    }
+    if (officer.subdivision && normLocation.includes(officer.subdivision.toLowerCase())) {
+      return { matches: true, score: 60 };
+    }
+    return { matches: true, score: 50 };
+  }
+
+  return { matches: false, score: 0 };
+}
+
 export function getEmailAliases(query: string): string[] {
   const trimmed = query.trim().toLowerCase();
   const aliases = [trimmed];
@@ -69,26 +280,114 @@ export function getEmailAliases(query: string): string[] {
   return aliases;
 }
 
+export function mapUserRow(data: any): AuthUser {
+  const role = (data.role || 'citizen') as UserRole;
+  const isAutoApproved = role === 'citizen' || role === 'student' || role === 'university' || role === 'industry' || role === 'admin' || role === 'super_admin';
+  const approvalStatus = data.approval_status || (isAutoApproved ? 'APPROVED' : 'PENDING_APPROVAL');
+  const accountStatus = data.account_status || 'active';
+
+  return {
+    id: data.id,
+    name: data.full_name || data.name || 'User',
+    fullName: data.full_name || data.name || 'User',
+    emailOrPhone: data.email_or_phone,
+    email: data.email,
+    phone: data.phone,
+    role,
+    organization: data.organization,
+    department: data.department,
+    designation: data.designation,
+    course: data.course,
+    branch: data.branch,
+    country: data.country || 'India',
+    state: data.state,
+    district: data.district,
+    city: data.city,
+    village: data.village,
+    academicLevel: data.academic_level,
+    profilePhotoUrl: data.profile_photo_url,
+    preferredLanguage: (data.preferred_language || 'en') as any,
+    createdAt: data.created_at ? new Date(data.created_at).toISOString() : undefined,
+    companyType: data.company_type || undefined,
+    industryDomain: data.industry_domain || undefined,
+    website: data.website || undefined,
+    companyDescription: data.company_description || undefined,
+    areasOfExpertise: typeof data.areas_of_expertise === 'string' ? JSON.parse(data.areas_of_expertise) : (data.areas_of_expertise || []),
+    scientistVerificationStatus: data.scientist_verification_status || (role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
+    researchField: data.research_field || undefined,
+    orcidId: data.orcid_id || undefined,
+    googleScholarUrl: data.google_scholar_url || undefined,
+    researchExperience: data.research_experience || undefined,
+    supportingDocumentUrl: data.supporting_document_url || undefined,
+    institution: data.organization || undefined,
+    hierarchyLevel: data.hierarchy_level || (role === 'government' || role === 'government_employee' ? 'state' : undefined),
+    subdivision: data.subdivision || undefined,
+    block: data.block || undefined,
+    jurisdictionScope: data.jurisdiction_scope || (role === 'government' || role === 'government_employee' ? 'state' : undefined),
+    performancePoints: data.performance_points !== null && data.performance_points !== undefined ? Number(data.performance_points) : 0,
+    performanceTier: (data.performance_tier || 'Developing') as PerformanceTier,
+    totalAssignedComplaints: Number(data.total_assigned_complaints || 0),
+    resolvedComplaints: Number(data.resolved_complaints || 0),
+    pendingComplaints: Number(data.pending_complaints || 0),
+    escalatedComplaints: Number(data.escalated_complaints || 0),
+    slaCompliantCount: Number(data.sla_compliant_count || 0),
+    slaComplianceRate: Number(data.sla_compliance_rate || 0),
+    avgResolutionHours: Number(data.avg_resolution_hours || 0),
+    criticalCasesResolved: Number(data.critical_cases_resolved || 0),
+    citizenSatisfactionScore: Number(data.citizen_satisfaction_score || 0),
+    warningsCount: Number(data.warnings_count || 0),
+    promotionRecommendation: (data.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
+    promotionRecommendationNotes: data.promotion_recommendation_notes || undefined,
+    approvalStatus,
+    accountStatus,
+    departmentId: data.department_id || undefined,
+    employeeId: data.employee_id || undefined,
+    approvedBy: data.approved_by || undefined,
+    approvedAt: data.approved_at ? new Date(data.approved_at).toISOString() : undefined,
+    rejectionReason: data.rejection_reason || undefined,
+    qualification: data.qualification || undefined,
+    specialization: data.specialization || undefined,
+    experience: data.experience || undefined,
+    zoneId: data.zone_id || undefined,
+    areaId: data.area_id || undefined,
+    jurisdiction: Array.isArray(data.jurisdiction)
+      ? data.jurisdiction
+      : typeof data.jurisdiction === 'string'
+      ? (() => { try { return JSON.parse(data.jurisdiction); } catch { return []; } })()
+      : [],
+    activeComplaintWorkload: Number(data.active_complaint_workload || 0),
+  };
+}
+
 // Initialize database connection
-async function initDb(): Promise<boolean> {
+async function rawInitDb(): Promise<boolean> {
+  if (activeMode === DbMode.POSTGRES && pgPool) {
+    return true;
+  }
+
   const { DATABASE_URL, SUPABASE_URL, SUPABASE_KEY } = getEnvConfig();
 
   if (DATABASE_URL) {
     try {
-      if (pgPool) {
-        await pgPool.end().catch(() => {});
+      if (!pgPool) {
+        pgPool = new Pool({
+          connectionString: DATABASE_URL,
+          ssl: DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
+          connectionTimeoutMillis: 15000,
+          idleTimeoutMillis: 30000,
+          max: 6,
+        });
+
+        pgPool.on('error', (err: any) => {
+          console.warn('⚠️ [CIVINOVA Database] Idle client warning in pgPool (auto-recovering):', err?.message || err);
+        });
       }
-      pgPool = new Pool({
-        connectionString: DATABASE_URL,
-        ssl: DATABASE_URL.includes('localhost') ? false : { rejectUnauthorized: false },
-        connectionTimeoutMillis: 15000,
-        idleTimeoutMillis: 30000,
-      });
 
       const client = await pgPool.connect();
-      activeMode = DbMode.POSTGRES;
-      connectionErrorMessage = null;
-      console.log('✅ [CIVINOVA Database] Successfully connected to PostgreSQL Database Pool.');
+      try {
+        activeMode = DbMode.POSTGRES;
+        connectionErrorMessage = null;
+        console.log('✅ [CIVINOVA Database] Successfully connected to PostgreSQL Database Pool.');
 
       // Ensure tables exist with proper indexes
       await client.query(`
@@ -269,10 +568,73 @@ async function initDb(): Promise<boolean> {
         ALTER TABLE users ADD COLUMN IF NOT EXISTS promotion_recommendation_notes TEXT;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS last_evaluated_at TIMESTAMP WITH TIME ZONE;
         ALTER TABLE users ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW();
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS approval_status VARCHAR(50) DEFAULT 'APPROVED';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS account_status VARCHAR(50) DEFAULT 'active';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS department_id VARCHAR(100);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS employee_id VARCHAR(100);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_by VARCHAR(200);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS approved_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS rejection_reason TEXT;
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS qualification VARCHAR(200);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS specialization VARCHAR(200);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS experience VARCHAR(100);
+
+        -- Challenge column migrations for department-based routing and geo-tagging
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS department_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS assigned_employee_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS assigned_employee_name VARCHAR(200);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS location_accuracy NUMERIC(8,2);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS address TEXT;
+
+        -- Departments Table
+        CREATE TABLE IF NOT EXISTS departments (
+          id VARCHAR(100) PRIMARY KEY,
+          name VARCHAR(250) NOT NULL UNIQUE,
+          code VARCHAR(50) NOT NULL UNIQUE,
+          description TEXT,
+          status VARCHAR(50) NOT NULL DEFAULT 'active',
+          head_officer_id VARCHAR(100),
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+
+        -- Audit Logs Table
+        CREATE TABLE IF NOT EXISTS audit_logs (
+          id VARCHAR(100) PRIMARY KEY,
+          user_id VARCHAR(100),
+          user_name VARCHAR(200),
+          user_role VARCHAR(50),
+          action VARCHAR(100) NOT NULL,
+          target_type VARCHAR(100),
+          target_id VARCHAR(100),
+          details JSONB DEFAULT '{}',
+          ip_address VARCHAR(100),
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+
+        -- Complaint Media (Geo-Tagged Camera & Evidence Records)
+        CREATE TABLE IF NOT EXISTS complaint_media (
+          id VARCHAR(100) PRIMARY KEY,
+          complaint_id VARCHAR(100),
+          uploaded_by VARCHAR(100),
+          image_url TEXT NOT NULL,
+          thumbnail_url TEXT,
+          latitude NUMERIC(10,7),
+          longitude NUMERIC(10,7),
+          accuracy NUMERIC(8,2),
+          address TEXT,
+          captured_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          camera_source VARCHAR(150),
+          device_info JSONB DEFAULT '{}',
+          metadata JSONB DEFAULT '{}',
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
 
         UPDATE users SET full_name = name WHERE full_name IS NULL;
-        UPDATE users SET hierarchy_level = 'state' WHERE role = 'government' AND hierarchy_level IS NULL;
-        UPDATE users SET jurisdiction_scope = 'state' WHERE role = 'government' AND jurisdiction_scope IS NULL;
+        UPDATE users SET hierarchy_level = 'state' WHERE (role = 'government' OR role = 'government_employee') AND hierarchy_level IS NULL;
+        UPDATE users SET jurisdiction_scope = 'state' WHERE (role = 'government' OR role = 'government_employee') AND jurisdiction_scope IS NULL;
+        UPDATE users SET approval_status = 'APPROVED' WHERE approval_status IS NULL;
+        UPDATE users SET account_status = 'active' WHERE account_status IS NULL;
 
         CREATE INDEX IF NOT EXISTS idx_users_email ON users(email_or_phone);
         CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
@@ -283,6 +645,11 @@ async function initDb(): Promise<boolean> {
         CREATE INDEX IF NOT EXISTS idx_users_scientist_status ON users(scientist_verification_status);
         CREATE INDEX IF NOT EXISTS idx_users_performance_points ON users(performance_points);
         CREATE INDEX IF NOT EXISTS idx_users_performance_tier ON users(performance_tier);
+        CREATE INDEX IF NOT EXISTS idx_users_approval_status ON users(approval_status);
+        CREATE INDEX IF NOT EXISTS idx_users_department_id ON users(department_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_user_id ON audit_logs(user_id);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action);
+        CREATE INDEX IF NOT EXISTS idx_complaint_media_complaint_id ON complaint_media(complaint_id);
 
         -- Challenge Supports table for tracking which users supported which challenges
         CREATE TABLE IF NOT EXISTS challenge_supports (
@@ -410,25 +777,234 @@ async function initDb(): Promise<boolean> {
         CREATE INDEX IF NOT EXISTS idx_ledger_rule_code ON officer_performance_ledger(rule_code);
         CREATE INDEX IF NOT EXISTS idx_ledger_created_at ON officer_performance_ledger(created_at);
         CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_unique_event ON officer_performance_ledger(officer_id, challenge_id, rule_code);
+
+        -- Complaint Clusters Table (Area-Level Work Orders & Smart Complaint Clustering)
+        CREATE TABLE IF NOT EXISTS complaint_clusters (
+          id VARCHAR(100) PRIMARY KEY,
+          title TEXT NOT NULL,
+          area VARCHAR(200) NOT NULL,
+          district VARCHAR(100) NOT NULL,
+          category VARCHAR(150) NOT NULL,
+          department VARCHAR(250) NOT NULL,
+          center_coordinates JSONB DEFAULT '{"lat": 23.3441, "lng": 85.3096}',
+          radius_meters NUMERIC(8,2) DEFAULT 500,
+          complaint_count INTEGER DEFAULT 1,
+          complaint_ids JSONB DEFAULT '[]',
+          severity VARCHAR(50) DEFAULT 'High',
+          status VARCHAR(50) DEFAULT 'Suggested',
+          ai_similarity_score INTEGER DEFAULT 85,
+          ai_summary TEXT,
+          suggested_action TEXT,
+          suggested_team VARCHAR(250),
+          assigned_team VARCHAR(250),
+          assigned_authority VARCHAR(250),
+          assigned_at TIMESTAMP WITH TIME ZONE,
+          verified_by VARCHAR(200),
+          verified_at TIMESTAMP WITH TIME ZONE,
+          rejection_reason TEXT,
+          is_innovation_challenge BOOLEAN DEFAULT FALSE,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_clusters_district ON complaint_clusters(district);
+        CREATE INDEX IF NOT EXISTS idx_clusters_category ON complaint_clusters(category);
+        CREATE INDEX IF NOT EXISTS idx_clusters_status ON complaint_clusters(status);
+        CREATE INDEX IF NOT EXISTS idx_clusters_department ON complaint_clusters(department);
+        CREATE INDEX IF NOT EXISTS idx_clusters_is_challenge ON complaint_clusters(is_innovation_challenge);
+
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS cluster_type VARCHAR(50) DEFAULT 'related';
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS categories JSONB DEFAULT '[]';
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS primary_complaint_id VARCHAR(100);
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS representative_complaint_title TEXT;
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS operational_explanation TEXT;
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS is_duplicate_cluster BOOLEAN DEFAULT FALSE;
+        ALTER TABLE complaint_clusters ADD COLUMN IF NOT EXISTS is_related_area_cluster BOOLEAN DEFAULT TRUE;
+        CREATE INDEX IF NOT EXISTS idx_clusters_type ON complaint_clusters(cluster_type);
+
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS cluster_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS is_promoted_challenge BOOLEAN DEFAULT FALSE;
+        CREATE INDEX IF NOT EXISTS idx_challenges_cluster_id ON challenges(cluster_id);
+
+        -- Idea AI Assessments Table (12-metric traceable evaluation)
+        CREATE TABLE IF NOT EXISTS idea_ai_assessments (
+          id VARCHAR(100) PRIMARY KEY,
+          innovation_id VARCHAR(100) NOT NULL,
+          challenge_id VARCHAR(100) NOT NULL,
+          author_id VARCHAR(100) NOT NULL,
+          overall_potential_score INTEGER NOT NULL,
+          feasibility_score INTEGER NOT NULL,
+          feasibility_reason TEXT,
+          scalability_score INTEGER NOT NULL,
+          scalability_reason TEXT,
+          cost_efficiency_score INTEGER NOT NULL,
+          cost_efficiency_reason TEXT,
+          impact_score INTEGER NOT NULL,
+          impact_reason TEXT,
+          technical_complexity VARCHAR(50) DEFAULT 'Medium',
+          estimated_cost VARCHAR(100),
+          estimated_timeline VARCHAR(100),
+          required_technologies JSONB DEFAULT '[]',
+          required_infrastructure JSONB DEFAULT '[]',
+          major_risks JSONB DEFAULT '[]',
+          implementation_requirements JSONB DEFAULT '[]',
+          recommendations JSONB DEFAULT '[]',
+          ai_explanation TEXT,
+          model_identifier VARCHAR(100) DEFAULT 'Gemini-Flash',
+          assessed_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_assessments_innovation ON idea_ai_assessments(innovation_id);
+        CREATE INDEX IF NOT EXISTS idx_assessments_challenge ON idea_ai_assessments(challenge_id);
+        ALTER TABLE idea_ai_assessments ALTER COLUMN challenge_id DROP NOT NULL;
+        ALTER TABLE idea_ai_assessments ALTER COLUMN author_id DROP NOT NULL;
+
+        -- Idea Problem Matches Table (Government Problem <-> Student Idea Matching)
+        CREATE TABLE IF NOT EXISTS idea_problem_matches (
+          id VARCHAR(100) PRIMARY KEY,
+          innovation_id VARCHAR(100) NOT NULL,
+          challenge_id VARCHAR(100) NOT NULL,
+          match_score INTEGER NOT NULL,
+          match_reason TEXT NOT NULL,
+          addressed_complaint_ids JSONB DEFAULT '[]',
+          relevant_department VARCHAR(250),
+          area VARCHAR(200),
+          matched_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_matches_innovation ON idea_problem_matches(innovation_id);
+        CREATE INDEX IF NOT EXISTS idx_matches_challenge ON idea_problem_matches(challenge_id);
+
+        -- Multi-Department Sub-Tasks Table
+        CREATE TABLE IF NOT EXISTS complaint_tasks (
+          id VARCHAR(100) PRIMARY KEY,
+          complaint_id VARCHAR(100) NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+          department_id VARCHAR(100) NOT NULL,
+          department_name VARCHAR(250) NOT NULL,
+          category VARCHAR(150),
+          subcategory VARCHAR(150),
+          title TEXT NOT NULL,
+          description TEXT,
+          priority VARCHAR(50) DEFAULT 'High',
+          status VARCHAR(50) DEFAULT 'PENDING_ASSIGNMENT',
+          assigned_employee_id VARCHAR(100),
+          assigned_employee_name VARCHAR(200),
+          assigned_at TIMESTAMP WITH TIME ZONE,
+          resolution_notes TEXT,
+          created_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+          updated_at TIMESTAMP WITH TIME ZONE DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_complaint_tasks_complaint_id ON complaint_tasks(complaint_id);
+        CREATE INDEX IF NOT EXISTS idx_complaint_tasks_department_id ON complaint_tasks(department_id);
+        CREATE INDEX IF NOT EXISTS idx_complaint_tasks_assigned_employee ON complaint_tasks(assigned_employee_id);
+        CREATE INDEX IF NOT EXISTS idx_complaint_tasks_status ON complaint_tasks(status);
+
+        -- Extended Geo-Jurisdiction & Workload Columns on users
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS zone_id VARCHAR(100);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS area_id VARCHAR(100);
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS jurisdiction JSONB DEFAULT '[]';
+        ALTER TABLE users ADD COLUMN IF NOT EXISTS active_complaint_workload INTEGER DEFAULT 0;
+
+        CREATE INDEX IF NOT EXISTS idx_users_zone_id ON users(zone_id);
+        CREATE INDEX IF NOT EXISTS idx_users_area_id ON users(area_id);
+
+        -- Extended Classification & Assignment Columns on challenges
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS category_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS subcategory_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS zone_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS area_id VARCHAR(100);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS ai_confidence NUMERIC(4,2);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS assignment_status VARCHAR(50) DEFAULT 'PENDING_ASSIGNMENT';
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS multi_issue BOOLEAN DEFAULT FALSE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS multi_issue_details JSONB DEFAULT '[]';
+
+        -- SLA, Escalation, Resolution Proof & Collaboration Columns
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS sla_due_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS sla_status VARCHAR(50) DEFAULT 'ON_TIME';
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escalated_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escalated_by VARCHAR(150);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS escalation_reason TEXT;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_submitted_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS citizen_verified_at TIMESTAMP WITH TIME ZONE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS collaboration_candidate BOOLEAN DEFAULT FALSE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS collaboration_reason TEXT;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS reopen_count INTEGER DEFAULT 0;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_notes TEXT;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_location TEXT;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_coordinates JSONB DEFAULT '{}';
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_timestamp VARCHAR(50);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS resolution_submitted_by VARCHAR(150);
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS is_recurring BOOLEAN DEFAULT FALSE;
+        ALTER TABLE challenges ADD COLUMN IF NOT EXISTS recurring_count INTEGER DEFAULT 0;
+
+        CREATE INDEX IF NOT EXISTS idx_challenges_zone_id ON challenges(zone_id);
+        CREATE INDEX IF NOT EXISTS idx_challenges_area_id ON challenges(area_id);
+        CREATE INDEX IF NOT EXISTS idx_challenges_assignment_status ON challenges(assignment_status);
+        CREATE INDEX IF NOT EXISTS idx_challenges_department_id ON challenges(department_id);
+        CREATE INDEX IF NOT EXISTS idx_challenges_assigned_employee_id ON challenges(assigned_employee_id);
+        CREATE INDEX IF NOT EXISTS idx_challenges_sla_due_at ON challenges(sla_due_at);
+        CREATE INDEX IF NOT EXISTS idx_challenges_sla_status ON challenges(sla_status);
+        CREATE INDEX IF NOT EXISTS idx_challenges_escalated_at ON challenges(escalated_at);
+        CREATE INDEX IF NOT EXISTS idx_challenges_collab_candidate ON challenges(collaboration_candidate);
+        CREATE INDEX IF NOT EXISTS idx_challenges_is_recurring ON challenges(is_recurring);
       `);
 
       // Seed default baseline accounts if not present
       const defaultPasswordHash = hashPassword('Password123!');
       const baselineUsers = [
         {
+          id: 'usr_admin_civinova',
+          name: 'CiviNova Administrator',
+          email_or_phone: 'admin@civinova.org',
+          email: 'admin@civinova.org',
+          phone: '9800000001',
+          role: 'admin',
+          organization: 'CiviNova Civic Tech Governance',
+          department: 'Central Administration & Oversight',
+          designation: 'Chief Civic Administrator & System Super Admin',
+          state: 'Jharkhand',
+          district: 'Ranchi',
+          hierarchy_level: 'state',
+          jurisdiction_scope: 'state',
+          approval_status: 'APPROVED',
+          account_status: 'active',
+        },
+        {
+          id: 'usr_admin_civinova_gmail',
+          name: 'CiviNova Administrator',
+          email_or_phone: 'admin@gmail.com',
+          email: 'admin@gmail.com',
+          phone: '9800000002',
+          role: 'admin',
+          organization: 'CiviNova Civic Tech Governance',
+          department: 'Central Administration & Oversight',
+          designation: 'Chief Civic Administrator & System Super Admin',
+          state: 'Jharkhand',
+          district: 'Ranchi',
+          hierarchy_level: 'state',
+          jurisdiction_scope: 'state',
+          approval_status: 'APPROVED',
+          account_status: 'active',
+        },
+        {
           id: 'usr_govt_official_state',
           name: 'Dr. Manoj Kumar',
           email_or_phone: 'govt@gmail.com',
           email: 'govt@gmail.com',
           phone: '9835144821',
-          role: 'government',
+          role: 'government_employee',
           organization: 'Government of Jharkhand',
           department: 'Urban Development & Housing Department',
+          department_id: 'dept-municipal',
           designation: 'State Principal Secretary & Grievance Commissioner',
+          employee_id: 'EMP-GOV-001',
           state: 'Jharkhand',
           district: 'Ranchi',
           hierarchy_level: 'state',
           jurisdiction_scope: 'state',
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_govt_official_civinova',
@@ -436,14 +1012,18 @@ async function initDb(): Promise<boolean> {
           email_or_phone: 'govt@civinova.org',
           email: 'govt@civinova.org',
           phone: '9835144822',
-          role: 'government',
+          role: 'government_employee',
           organization: 'Government of Jharkhand',
           department: 'Urban Development & Housing Department',
+          department_id: 'dept-municipal',
           designation: 'State Principal Secretary & Grievance Commissioner',
+          employee_id: 'EMP-GOV-001',
           state: 'Jharkhand',
           district: 'Ranchi',
           hierarchy_level: 'state',
           jurisdiction_scope: 'state',
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_citizen_sunita',
@@ -457,6 +1037,8 @@ async function initDb(): Promise<boolean> {
           village: 'Sukhurhutu',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_citizen_sunita_gmail',
@@ -470,6 +1052,8 @@ async function initDb(): Promise<boolean> {
           village: 'Sukhurhutu',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_student_aarav',
@@ -486,6 +1070,8 @@ async function initDb(): Promise<boolean> {
           district: 'Ranchi',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_student_aarav_gmail',
@@ -502,6 +1088,8 @@ async function initDb(): Promise<boolean> {
           district: 'Ranchi',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_university_bit',
@@ -517,6 +1105,8 @@ async function initDb(): Promise<boolean> {
           district: 'Ranchi',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_university_bit_gmail',
@@ -532,6 +1122,8 @@ async function initDb(): Promise<boolean> {
           district: 'Ranchi',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_company_tata',
@@ -547,6 +1139,8 @@ async function initDb(): Promise<boolean> {
           city: 'Jamshedpur',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_company_tata_gmail',
@@ -562,6 +1156,8 @@ async function initDb(): Promise<boolean> {
           city: 'Jamshedpur',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_scientist_ananya',
@@ -578,6 +1174,8 @@ async function initDb(): Promise<boolean> {
           district: 'East Singhbhum',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
         {
           id: 'usr_scientist_ananya_gmail',
@@ -594,6 +1192,8 @@ async function initDb(): Promise<boolean> {
           district: 'East Singhbhum',
           hierarchy_level: null,
           jurisdiction_scope: null,
+          approval_status: 'APPROVED',
+          account_status: 'active',
         },
       ];
 
@@ -606,14 +1206,19 @@ async function initDb(): Promise<boolean> {
             company_type, industry_domain,
             scientist_verification_status, research_field,
             hierarchy_level, jurisdiction_scope,
+            approval_status, account_status, department_id, employee_id,
             password_hash, created_at, updated_at
-          ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, NOW(), NOW())
+          ) VALUES ($1, $2, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, NOW(), NOW())
           ON CONFLICT (email_or_phone) DO UPDATE SET
             password_hash = EXCLUDED.password_hash,
             role = EXCLUDED.role,
             hierarchy_level = EXCLUDED.hierarchy_level,
             jurisdiction_scope = EXCLUDED.jurisdiction_scope,
-            scientist_verification_status = EXCLUDED.scientist_verification_status`,
+            scientist_verification_status = EXCLUDED.scientist_verification_status,
+            approval_status = EXCLUDED.approval_status,
+            account_status = EXCLUDED.account_status,
+            department_id = EXCLUDED.department_id,
+            employee_id = EXCLUDED.employee_id`,
           [
             u.id,
             u.name,
@@ -637,13 +1242,32 @@ async function initDb(): Promise<boolean> {
             (u as any).research_field || null,
             u.hierarchy_level || null,
             u.jurisdiction_scope || null,
+            (u as any).approval_status || 'APPROVED',
+            (u as any).account_status || 'active',
+            (u as any).department_id || null,
+            (u as any).employee_id || null,
             defaultPasswordHash,
           ]
         );
       }
 
-      client.release();
+      // Seed Default Departments
+      for (const d of DEFAULT_DEPARTMENTS) {
+        await client.query(
+          `INSERT INTO departments (id, name, code, description, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, NOW(), NOW())
+           ON CONFLICT (id) DO UPDATE SET
+             name = EXCLUDED.name,
+             description = EXCLUDED.description,
+             status = EXCLUDED.status`,
+          [d.id, d.name, d.code, d.description || '', d.status || 'active']
+        ).catch(() => {});
+      }
+
       return true;
+      } finally {
+        client.release();
+      }
     } catch (err: any) {
       activeMode = DbMode.DISCONNECTED;
       connectionErrorMessage = err.message || 'PostgreSQL connection failed';
@@ -668,6 +1292,82 @@ async function initDb(): Promise<boolean> {
       activeMode = DbMode.SUPABASE;
       connectionErrorMessage = null;
       console.log('✅ [CIVINOVA Database] Successfully connected to remote Supabase project:', SUPABASE_URL);
+
+      // Ensure Admin accounts and Department data exist in Supabase
+      const defaultPasswordHash = hashPassword('Password123!');
+      const adminUsers = [
+        {
+          id: 'usr_admin_civinova',
+          name: 'CiviNova Administrator',
+          full_name: 'CiviNova Administrator',
+          email_or_phone: 'admin@civinova.org',
+          email: 'admin@civinova.org',
+          phone: '9800000001',
+          role: 'admin',
+          organization: 'CiviNova Civic Tech Governance',
+          department: 'Central Administration & Oversight',
+          designation: 'Chief Civic Administrator & System Super Admin',
+          state: 'Jharkhand',
+          district: 'Ranchi',
+          password_hash: defaultPasswordHash,
+          approval_status: 'APPROVED',
+          account_status: 'active',
+        },
+        {
+          id: 'usr_admin_civinova_gmail',
+          name: 'CiviNova Administrator',
+          full_name: 'CiviNova Administrator',
+          email_or_phone: 'admin@gmail.com',
+          email: 'admin@gmail.com',
+          phone: '9800000002',
+          role: 'admin',
+          organization: 'CiviNova Civic Tech Governance',
+          department: 'Central Administration & Oversight',
+          designation: 'Chief Civic Administrator & System Super Admin',
+          state: 'Jharkhand',
+          district: 'Ranchi',
+          password_hash: defaultPasswordHash,
+          approval_status: 'APPROVED',
+          account_status: 'active',
+        },
+      ];
+
+      for (const admin of adminUsers) {
+        try {
+          const { data: existing } = await supabase
+            .from('users')
+            .select('id')
+            .eq('email_or_phone', admin.email_or_phone)
+            .maybeSingle();
+
+          if (!existing) {
+            await supabase.from('users').insert(admin);
+          } else {
+            await supabase.from('users').update({
+              role: 'admin',
+              approval_status: 'APPROVED',
+              account_status: 'active',
+              password_hash: defaultPasswordHash,
+            }).eq('id', existing.id);
+          }
+        } catch {}
+      }
+
+      // Ensure existing government users are mapped to government_employee and APPROVED in Supabase
+      try {
+        await supabase
+          .from('users')
+          .update({
+            role: 'government_employee',
+            department: 'Urban Development & Housing Department',
+            department_id: 'dept-municipal',
+            employee_id: 'EMP-GOV-001',
+            approval_status: 'APPROVED',
+            account_status: 'active',
+          })
+          .in('email_or_phone', ['govt@civinova.org', 'govt@gmail.com']);
+      } catch {}
+
       return true;
     } catch (err: any) {
       activeMode = DbMode.DISCONNECTED;
@@ -681,6 +1381,21 @@ async function initDb(): Promise<boolean> {
   return false;
 }
 
+function initDb(): Promise<boolean> {
+  if (activeMode === DbMode.POSTGRES && pgPool) {
+    return Promise.resolve(true);
+  }
+  if (initDbPromise) {
+    return initDbPromise;
+  }
+  initDbPromise = rawInitDb().finally(() => {
+    if (activeMode === DbMode.DISCONNECTED) {
+      initDbPromise = null;
+    }
+  });
+  return initDbPromise;
+}
+
 // Initialize on startup
 initDbPromise = initDb();
 
@@ -691,11 +1406,7 @@ export class Database {
 
   static async ensureConnected(): Promise<void> {
     if (this.isConnected()) return;
-    if (initDbPromise) {
-      await initDbPromise;
-    } else {
-      await initDb();
-    }
+    await initDb();
     if (!this.isConnected()) {
       throw new DatabaseConnectionError(
         connectionErrorMessage ||
@@ -804,14 +1515,29 @@ export class Database {
     this.checkConnected();
 
     if (activeMode === DbMode.POSTGRES && pgPool) {
-      const res = await pgPool.query(
-        'SELECT citizen_id, reported_by, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
-      );
-      return res.rows.map((row) => ({
-        ...(row.raw_record as Problem),
-        citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
-        reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
-      }));
+      try {
+        const res = await pgPool.query(
+          'SELECT citizen_id, reported_by, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
+        );
+        return res.rows.map((row) => ({
+          ...(row.raw_record as Problem),
+          citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
+          reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
+        }));
+      } catch (err: any) {
+        if (err.message && (err.message.includes('Connection terminated') || err.message.includes('closed') || err.message.includes('ECONNRESET'))) {
+          console.warn('⚠️ [CIVINOVA Database] Pooler connection reset detected, retrying query with fresh client...');
+          const retryRes = await pgPool.query(
+            'SELECT citizen_id, reported_by, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
+          );
+          return retryRes.rows.map((row) => ({
+            ...(row.raw_record as Problem),
+            citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
+            reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
+          }));
+        }
+        throw err;
+      }
     }
 
     if (activeMode === DbMode.SUPABASE && supabase) {
@@ -921,11 +1647,12 @@ export class Database {
           current_authority_level, current_authority, assigned_department, assigned_district,
           assigned_subdivision, assigned_block, assigned_at, sla_deadline, sla_hours,
           escalation_level, escalation_history, is_escalated,
-          withdrawn, raw_record
+          evidence_photos, withdrawn, raw_record
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
           $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35,
-          $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, false, $48
+          $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47,
+          $48, false, $49
         )`,
         [
           recordToSave.id,
@@ -976,6 +1703,7 @@ export class Database {
           recordToSave.escalationLevel ?? 0,
           JSON.stringify(recordToSave.escalationHistory || []),
           recordToSave.isEscalated ?? false,
+          JSON.stringify(recordToSave.evidencePhotos || recordToSave.photos || []),
           JSON.stringify(recordToSave),
         ]
       );
@@ -1108,23 +1836,40 @@ export class Database {
     const existing = await this.getChallengeById(id);
     if (!existing) return null;
 
-    const updatedMatches = (Array.isArray(existing.solutionMatches) ? existing.solutionMatches : []).map((m) =>
-      m && m.universityName && typeof m.universityName === 'string' && typeof universityName === 'string' && m.universityName.includes(universityName.split(',')[0].trim())
-        ? { ...m, status: 'Accepted' as const, facultyMentor }
-        : m
+    const matchedAny = (Array.isArray(existing.solutionMatches) ? existing.solutionMatches : []).some(
+      (m) => m && m.universityName && typeof m.universityName === 'string' && m.universityName.includes(universityName.split(',')[0].trim())
     );
+
+    const updatedMatches = matchedAny
+      ? (existing.solutionMatches || []).map((m) =>
+          m && m.universityName && typeof m.universityName === 'string' && m.universityName.includes(universityName.split(',')[0].trim())
+            ? { ...m, status: 'Accepted' as const, facultyMentor }
+            : m
+        )
+      : [
+          ...(existing.solutionMatches || []),
+          {
+            universityName,
+            department: 'Academic R&D / Innovation Cell',
+            matchScore: 95,
+            reason: 'Direct voluntary opt-in by academic institution',
+            status: 'Accepted' as const,
+            facultyMentor,
+          },
+        ];
 
     const timelineEntry = {
       stage: 'University Assigned' as LifecycleStage,
       date: new Date().toISOString().split('T')[0],
       actor: `${universityName} R&D Cell`,
-      notes: `Challenge accepted by ${universityName}. Appointed Faculty Mentor: ${facultyMentor}.`,
+      notes: `Challenge voluntarily accepted by ${universityName}. Appointed Faculty Mentor: ${facultyMentor}.`,
     };
 
     const updated: Problem = {
       ...existing,
-      status: 'University Assigned',
+      status: existing.status === 'Submitted' || existing.status === 'Reported' ? 'University Assigned' : existing.status,
       assignedUniversity: universityName,
+      rdStatus: 'Matched',
       solutionMatches: updatedMatches,
       timelineUpdates: [...(existing.timelineUpdates || []), timelineEntry],
     };
@@ -1371,19 +2116,12 @@ export class Database {
     this.checkConnected();
 
     if (activeMode === DbMode.POSTGRES && pgPool) {
-      const res = await pgPool.query(
-        `SELECT id, name, full_name, email_or_phone, email, phone, role, organization, department, designation, course, branch, country, state, district, city, village, academic_level, profile_photo_url, preferred_language, company_type, industry_domain, website, company_description, areas_of_expertise, scientist_verification_status, research_field, orcid_id, google_scholar_url, research_experience, supporting_document_url, hierarchy_level, subdivision, block, jurisdiction_scope,
-                performance_points, performance_tier, total_assigned_complaints, resolved_complaints, pending_complaints, escalated_complaints, sla_compliant_count, sla_compliance_rate, avg_resolution_hours, critical_cases_resolved, citizen_satisfaction_score, warnings_count, promotion_recommendation, promotion_recommendation_notes, last_evaluated_at, created_at
-         FROM users WHERE id = $1 LIMIT 1`,
-        [id]
-      );
+      const res = await pgPool.query(`SELECT * FROM users WHERE id = $1 LIMIT 1`, [id]);
       if (res.rows.length === 0) return null;
-      const row = res.rows[0];
+      const user = mapUserRow(res.rows[0]);
 
-      let challengesSubmittedCount = 0;
-      let challengesSupportedCount = 0;
       try {
-        const isCitizen = id.startsWith('usr_citizen') || row.role === 'citizen';
+        const isCitizen = id.startsWith('usr_citizen') || user.role === 'citizen';
         const subRes = await pgPool.query(
           `SELECT COUNT(*) FROM challenges
            WHERE (
@@ -1398,68 +2136,14 @@ export class Database {
            ) AND withdrawn = false`,
           [id, isCitizen]
         );
-        challengesSubmittedCount = parseInt(subRes.rows[0].count, 10);
+        user.challengesSubmittedCount = parseInt(subRes.rows[0].count, 10);
       } catch {}
       try {
         const suppRes = await pgPool.query('SELECT COUNT(*) FROM challenge_supports WHERE user_id = $1', [id]);
-        challengesSupportedCount = parseInt(suppRes.rows[0].count, 10);
+        user.challengesSupportedCount = parseInt(suppRes.rows[0].count, 10);
       } catch {}
 
-      return {
-        id: row.id,
-        name: row.full_name || row.name,
-        fullName: row.full_name || row.name,
-        emailOrPhone: row.email_or_phone,
-        email: row.email,
-        phone: row.phone,
-        role: row.role as UserRole,
-        organization: row.organization,
-        department: row.department,
-        designation: row.designation,
-        course: row.course,
-        branch: row.branch,
-        country: row.country || 'India',
-        state: row.state,
-        district: row.district,
-        city: row.city,
-        village: row.village,
-        academicLevel: row.academic_level,
-        profilePhotoUrl: row.profile_photo_url,
-        preferredLanguage: (row.preferred_language || 'en') as any,
-        createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
-        challengesSubmittedCount,
-        challengesSupportedCount,
-        companyType: row.company_type || undefined,
-        industryDomain: row.industry_domain || undefined,
-        website: row.website || undefined,
-        companyDescription: row.company_description || undefined,
-        areasOfExpertise: typeof row.areas_of_expertise === 'string' ? JSON.parse(row.areas_of_expertise) : (row.areas_of_expertise || []),
-        scientistVerificationStatus: row.scientist_verification_status || (row.role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
-        researchField: row.research_field || undefined,
-        orcidId: row.orcid_id || undefined,
-        googleScholarUrl: row.google_scholar_url || undefined,
-        researchExperience: row.research_experience || undefined,
-        supportingDocumentUrl: row.supporting_document_url || undefined,
-        institution: row.organization || undefined,
-        hierarchyLevel: row.hierarchy_level || (row.role === 'government' ? 'state' : undefined),
-        subdivision: row.subdivision || undefined,
-        block: row.block || undefined,
-        jurisdictionScope: row.jurisdiction_scope || (row.role === 'government' ? 'state' : undefined),
-        performancePoints: row.performance_points !== null && row.performance_points !== undefined ? Number(row.performance_points) : 0,
-        performanceTier: (row.performance_tier || 'Developing') as PerformanceTier,
-        totalAssignedComplaints: Number(row.total_assigned_complaints || 0),
-        resolvedComplaints: Number(row.resolved_complaints || 0),
-        pendingComplaints: Number(row.pending_complaints || 0),
-        escalatedComplaints: Number(row.escalated_complaints || 0),
-        slaCompliantCount: Number(row.sla_compliant_count || 0),
-        slaComplianceRate: Number(row.sla_compliance_rate || 0),
-        avgResolutionHours: Number(row.avg_resolution_hours || 0),
-        criticalCasesResolved: Number(row.critical_cases_resolved || 0),
-        citizenSatisfactionScore: Number(row.citizen_satisfaction_score || 0),
-        warningsCount: Number(row.warnings_count || 0),
-        promotionRecommendation: (row.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
-        promotionRecommendationNotes: row.promotion_recommendation_notes || undefined,
-      };
+      return user;
     }
 
     if (activeMode === DbMode.SUPABASE && supabase) {
@@ -1469,75 +2153,19 @@ export class Database {
         .eq('id', id)
         .maybeSingle();
 
-      if (error) throw error;
-      if (!data) return null;
+      if (error || !data) return null;
+      const user = mapUserRow(data);
 
-      let cCount = 0;
-      let sCount = 0;
       try {
         const { count } = await supabase.from('challenges').select('*', { count: 'exact', head: true }).eq('citizen_id', id).eq('withdrawn', false);
-        cCount = count || 0;
+        user.challengesSubmittedCount = count || 0;
       } catch {}
       try {
         const { count } = await supabase.from('challenge_supports').select('*', { count: 'exact', head: true }).eq('user_id', id);
-        sCount = count || 0;
+        user.challengesSupportedCount = count || 0;
       } catch {}
 
-      return {
-        id: data.id,
-        name: data.full_name || data.name,
-        fullName: data.full_name || data.name,
-        emailOrPhone: data.email_or_phone,
-        email: data.email,
-        phone: data.phone,
-        role: data.role as UserRole,
-        organization: data.organization,
-        department: data.department,
-        designation: data.designation,
-        course: data.course,
-        branch: data.branch,
-        country: data.country || 'India',
-        state: data.state,
-        district: data.district,
-        city: data.city,
-        village: data.village,
-        academicLevel: data.academic_level,
-        profilePhotoUrl: data.profile_photo_url,
-        preferredLanguage: (data.preferred_language || 'en') as any,
-        createdAt: data.created_at ? new Date(data.created_at).toISOString() : undefined,
-        challengesSubmittedCount: cCount,
-        challengesSupportedCount: sCount,
-        companyType: data.company_type || undefined,
-        industryDomain: data.industry_domain || undefined,
-        website: data.website || undefined,
-        companyDescription: data.company_description || undefined,
-        areasOfExpertise: data.areas_of_expertise || [],
-        scientistVerificationStatus: data.scientist_verification_status || (data.role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
-        researchField: data.research_field || undefined,
-        orcidId: data.orcid_id || undefined,
-        googleScholarUrl: data.google_scholar_url || undefined,
-        researchExperience: data.research_experience || undefined,
-        supportingDocumentUrl: data.supporting_document_url || undefined,
-        institution: data.organization || undefined,
-        hierarchyLevel: data.hierarchy_level || (data.role === 'government' ? 'state' : undefined),
-        subdivision: data.subdivision || undefined,
-        block: data.block || undefined,
-        jurisdictionScope: data.jurisdiction_scope || (data.role === 'government' ? 'state' : undefined),
-        performancePoints: data.performance_points !== null && data.performance_points !== undefined ? Number(data.performance_points) : 0,
-        performanceTier: (data.performance_tier || 'Developing') as PerformanceTier,
-        totalAssignedComplaints: Number(data.total_assigned_complaints || 0),
-        resolvedComplaints: Number(data.resolved_complaints || 0),
-        pendingComplaints: Number(data.pending_complaints || 0),
-        escalatedComplaints: Number(data.escalated_complaints || 0),
-        slaCompliantCount: Number(data.sla_compliant_count || 0),
-        slaComplianceRate: Number(data.sla_compliance_rate || 0),
-        avgResolutionHours: Number(data.avg_resolution_hours || 0),
-        criticalCasesResolved: Number(data.critical_cases_resolved || 0),
-        citizenSatisfactionScore: Number(data.citizen_satisfaction_score || 0),
-        warningsCount: Number(data.warnings_count || 0),
-        promotionRecommendation: (data.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
-        promotionRecommendationNotes: data.promotion_recommendation_notes || undefined,
-      };
+      return user;
     }
 
     return null;
@@ -1550,135 +2178,29 @@ export class Database {
 
     if (activeMode === DbMode.POSTGRES && pgPool) {
       const res = await pgPool.query(
-        `SELECT id, name, full_name, email_or_phone, email, phone, role, organization, department, designation, course, branch, country, state, district, city, village, academic_level, profile_photo_url, preferred_language, company_type, industry_domain, website, company_description, areas_of_expertise, scientist_verification_status, research_field, orcid_id, google_scholar_url, research_experience, supporting_document_url, hierarchy_level, subdivision, block, jurisdiction_scope,
-                performance_points, performance_tier, total_assigned_complaints, resolved_complaints, pending_complaints, escalated_complaints, sla_compliant_count, sla_compliance_rate, avg_resolution_hours, critical_cases_resolved, citizen_satisfaction_score, warnings_count, promotion_recommendation, promotion_recommendation_notes, last_evaluated_at, created_at
-         FROM users
+        `SELECT * FROM users
          WHERE LOWER(email_or_phone) = ANY($1::text[]) OR LOWER(email) = ANY($1::text[]) OR phone = $2
          LIMIT 1`,
         [aliases, query]
       );
       if (res.rows.length > 0) {
-        const row = res.rows[0];
-        return {
-          id: row.id,
-          name: row.full_name || row.name,
-          fullName: row.full_name || row.name,
-          emailOrPhone: row.email_or_phone,
-          email: row.email,
-          phone: row.phone,
-          role: row.role as UserRole,
-          organization: row.organization,
-          department: row.department,
-          designation: row.designation,
-          course: row.course,
-          branch: row.branch,
-          country: row.country || 'India',
-          state: row.state,
-          district: row.district,
-          city: row.city,
-          village: row.village,
-          academicLevel: row.academic_level,
-          profilePhotoUrl: row.profile_photo_url,
-          preferredLanguage: (row.preferred_language || 'en') as any,
-          createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
-          companyType: row.company_type || undefined,
-          industryDomain: row.industry_domain || undefined,
-          website: row.website || undefined,
-          companyDescription: row.company_description || undefined,
-          areasOfExpertise: typeof row.areas_of_expertise === 'string' ? JSON.parse(row.areas_of_expertise) : (row.areas_of_expertise || []),
-          scientistVerificationStatus: row.scientist_verification_status || (row.role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
-          researchField: row.research_field || undefined,
-          orcidId: row.orcid_id || undefined,
-          googleScholarUrl: row.google_scholar_url || undefined,
-          researchExperience: row.research_experience || undefined,
-          supportingDocumentUrl: row.supporting_document_url || undefined,
-          institution: row.organization || undefined,
-          hierarchyLevel: row.hierarchy_level || (row.role === 'government' ? 'state' : undefined),
-          subdivision: row.subdivision || undefined,
-          block: row.block || undefined,
-          jurisdictionScope: row.jurisdiction_scope || (row.role === 'government' ? 'state' : undefined),
-          performancePoints: row.performance_points !== null && row.performance_points !== undefined ? Number(row.performance_points) : 0,
-          performanceTier: (row.performance_tier || 'Developing') as PerformanceTier,
-          totalAssignedComplaints: Number(row.total_assigned_complaints || 0),
-          resolvedComplaints: Number(row.resolved_complaints || 0),
-          pendingComplaints: Number(row.pending_complaints || 0),
-          escalatedComplaints: Number(row.escalated_complaints || 0),
-          slaCompliantCount: Number(row.sla_compliant_count || 0),
-          slaComplianceRate: Number(row.sla_compliance_rate || 0),
-          avgResolutionHours: Number(row.avg_resolution_hours || 0),
-          criticalCasesResolved: Number(row.critical_cases_resolved || 0),
-          citizenSatisfactionScore: Number(row.citizen_satisfaction_score || 0),
-          warningsCount: Number(row.warnings_count || 0),
-          promotionRecommendation: (row.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
-          promotionRecommendationNotes: row.promotion_recommendation_notes || undefined,
-        };
+        return mapUserRow(res.rows[0]);
       }
       return null;
     }
 
     if (activeMode === DbMode.SUPABASE && supabase) {
       const orFilter = aliases.map((a) => `email_or_phone.ilike.${a},email.ilike.${a}`).join(',') + `,phone.eq.${query}`;
-      const { data, error } = await supabase
+      const { data: rows, error } = await supabase
         .from('users')
         .select('*')
         .or(orFilter)
-        .maybeSingle();
+        .limit(1);
 
       if (error) throw error;
+      const data = rows && rows.length > 0 ? rows[0] : null;
       if (data) {
-        return {
-          id: data.id,
-          name: data.full_name || data.name,
-          fullName: data.full_name || data.name,
-          emailOrPhone: data.email_or_phone,
-          email: data.email,
-          phone: data.phone,
-          role: data.role as UserRole,
-          organization: data.organization,
-          department: data.department,
-          designation: data.designation,
-          course: data.course,
-          branch: data.branch,
-          country: data.country || 'India',
-          state: data.state,
-          district: data.district,
-          city: data.city,
-          village: data.village,
-          academicLevel: data.academic_level,
-          profilePhotoUrl: data.profile_photo_url,
-          preferredLanguage: (data.preferred_language || 'en') as any,
-          createdAt: data.created_at ? new Date(data.created_at).toISOString() : undefined,
-          companyType: data.company_type || undefined,
-          industryDomain: data.industry_domain || undefined,
-          website: data.website || undefined,
-          companyDescription: data.company_description || undefined,
-          areasOfExpertise: data.areas_of_expertise || [],
-          scientistVerificationStatus: data.scientist_verification_status || (data.role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
-          researchField: data.research_field || undefined,
-          orcidId: data.orcid_id || undefined,
-          googleScholarUrl: data.google_scholar_url || undefined,
-          researchExperience: data.research_experience || undefined,
-          supportingDocumentUrl: data.supporting_document_url || undefined,
-          institution: data.organization || undefined,
-          hierarchyLevel: data.hierarchy_level || (data.role === 'government' ? 'state' : undefined),
-          subdivision: data.subdivision || undefined,
-          block: data.block || undefined,
-          jurisdictionScope: data.jurisdiction_scope || (data.role === 'government' ? 'state' : undefined),
-          performancePoints: data.performance_points !== null && data.performance_points !== undefined ? Number(data.performance_points) : 0,
-          performanceTier: (data.performance_tier || 'Developing') as PerformanceTier,
-          totalAssignedComplaints: Number(data.total_assigned_complaints || 0),
-          resolvedComplaints: Number(data.resolved_complaints || 0),
-          pendingComplaints: Number(data.pending_complaints || 0),
-          escalatedComplaints: Number(data.escalated_complaints || 0),
-          slaCompliantCount: Number(data.sla_compliant_count || 0),
-          slaComplianceRate: Number(data.sla_compliance_rate || 0),
-          avgResolutionHours: Number(data.avg_resolution_hours || 0),
-          criticalCasesResolved: Number(data.critical_cases_resolved || 0),
-          citizenSatisfactionScore: Number(data.citizen_satisfaction_score || 0),
-          warningsCount: Number(data.warnings_count || 0),
-          promotionRecommendation: (data.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
-          promotionRecommendationNotes: data.promotion_recommendation_notes || undefined,
-        };
+        return mapUserRow(data);
       }
     }
 
@@ -1692,9 +2214,7 @@ export class Database {
 
     if (activeMode === DbMode.POSTGRES && pgPool) {
       const res = await pgPool.query(
-        `SELECT id, name, full_name, email_or_phone, email, phone, role, organization, department, designation, course, branch, country, state, district, city, village, academic_level, profile_photo_url, preferred_language, company_type, industry_domain, website, company_description, areas_of_expertise, scientist_verification_status, research_field, orcid_id, google_scholar_url, research_experience, supporting_document_url, hierarchy_level, subdivision, block, jurisdiction_scope,
-                performance_points, performance_tier, total_assigned_complaints, resolved_complaints, pending_complaints, escalated_complaints, sla_compliant_count, sla_compliance_rate, avg_resolution_hours, critical_cases_resolved, citizen_satisfaction_score, warnings_count, promotion_recommendation, promotion_recommendation_notes, last_evaluated_at, password_hash, created_at
-         FROM users
+        `SELECT * FROM users
          WHERE LOWER(email_or_phone) = ANY($1::text[]) OR LOWER(email) = ANY($1::text[]) OR phone = $2
          LIMIT 1`,
         [aliases, query]
@@ -1702,128 +2222,25 @@ export class Database {
       if (res.rows.length === 0) return null;
       const row = res.rows[0];
       return {
-        user: {
-          id: row.id,
-          name: row.full_name || row.name,
-          fullName: row.full_name || row.name,
-          emailOrPhone: row.email_or_phone,
-          email: row.email,
-          phone: row.phone,
-          role: row.role as UserRole,
-          organization: row.organization,
-          department: row.department,
-          designation: row.designation,
-          course: row.course,
-          branch: row.branch,
-          country: row.country || 'India',
-          state: row.state,
-          district: row.district,
-          city: row.city,
-          village: row.village,
-          academicLevel: row.academic_level,
-          profilePhotoUrl: row.profile_photo_url,
-          preferredLanguage: (row.preferred_language || 'en') as any,
-          createdAt: row.created_at ? new Date(row.created_at).toISOString() : undefined,
-          companyType: row.company_type || undefined,
-          industryDomain: row.industry_domain || undefined,
-          website: row.website || undefined,
-          companyDescription: row.company_description || undefined,
-          areasOfExpertise: typeof row.areas_of_expertise === 'string' ? JSON.parse(row.areas_of_expertise) : (row.areas_of_expertise || []),
-          scientistVerificationStatus: row.scientist_verification_status || (row.role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
-          researchField: row.research_field || undefined,
-          orcidId: row.orcid_id || undefined,
-          googleScholarUrl: row.google_scholar_url || undefined,
-          researchExperience: row.research_experience || undefined,
-          supportingDocumentUrl: row.supporting_document_url || undefined,
-          institution: row.organization || undefined,
-          hierarchyLevel: row.hierarchy_level || (row.role === 'government' ? 'state' : undefined),
-          subdivision: row.subdivision || undefined,
-          block: row.block || undefined,
-          jurisdictionScope: row.jurisdiction_scope || (row.role === 'government' ? 'state' : undefined),
-          performancePoints: row.performance_points !== null && row.performance_points !== undefined ? Number(row.performance_points) : 0,
-          performanceTier: (row.performance_tier || 'Developing') as PerformanceTier,
-          totalAssignedComplaints: Number(row.total_assigned_complaints || 0),
-          resolvedComplaints: Number(row.resolved_complaints || 0),
-          pendingComplaints: Number(row.pending_complaints || 0),
-          escalatedComplaints: Number(row.escalated_complaints || 0),
-          slaCompliantCount: Number(row.sla_compliant_count || 0),
-          slaComplianceRate: Number(row.sla_compliance_rate || 0),
-          avgResolutionHours: Number(row.avg_resolution_hours || 0),
-          criticalCasesResolved: Number(row.critical_cases_resolved || 0),
-          citizenSatisfactionScore: Number(row.citizen_satisfaction_score || 0),
-          warningsCount: Number(row.warnings_count || 0),
-          promotionRecommendation: (row.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
-          promotionRecommendationNotes: row.promotion_recommendation_notes || undefined,
-        },
-        passwordHash: row.password_hash,
+        user: mapUserRow(row),
+        passwordHash: row.password_hash || null,
       };
     }
 
     if (activeMode === DbMode.SUPABASE && supabase) {
       const orFilter = aliases.map((a) => `email_or_phone.ilike.${a},email.ilike.${a}`).join(',') + `,phone.eq.${query}`;
-      const { data, error } = await supabase
+      const { data: rows, error } = await supabase
         .from('users')
         .select('*')
         .or(orFilter)
-        .maybeSingle();
+        .limit(1);
 
       if (error) throw error;
+      const data = rows && rows.length > 0 ? rows[0] : null;
       if (!data) return null;
       return {
-        user: {
-          id: data.id,
-          name: data.full_name || data.name,
-          fullName: data.full_name || data.name,
-          emailOrPhone: data.email_or_phone,
-          email: data.email,
-          phone: data.phone,
-          role: data.role as UserRole,
-          organization: data.organization,
-          department: data.department,
-          designation: data.designation,
-          course: data.course,
-          branch: data.branch,
-          country: data.country || 'India',
-          state: data.state,
-          district: data.district,
-          city: data.city,
-          village: data.village,
-          academicLevel: data.academic_level,
-          profilePhotoUrl: data.profile_photo_url,
-          preferredLanguage: (data.preferred_language || 'en') as any,
-          createdAt: data.created_at ? new Date(data.created_at).toISOString() : undefined,
-          companyType: data.company_type || undefined,
-          industryDomain: data.industry_domain || undefined,
-          website: data.website || undefined,
-          companyDescription: data.company_description || undefined,
-          areasOfExpertise: data.areas_of_expertise || [],
-          scientistVerificationStatus: data.scientist_verification_status || (data.role === 'scientist' ? 'PENDING_VERIFICATION' : undefined),
-          researchField: data.research_field || undefined,
-          orcidId: data.orcid_id || undefined,
-          googleScholarUrl: data.google_scholar_url || undefined,
-          researchExperience: data.research_experience || undefined,
-          supportingDocumentUrl: data.supporting_document_url || undefined,
-          institution: data.organization || undefined,
-          hierarchyLevel: data.hierarchy_level || (data.role === 'government' ? 'state' : undefined),
-          subdivision: data.subdivision || undefined,
-          block: data.block || undefined,
-          jurisdictionScope: data.jurisdiction_scope || (data.role === 'government' ? 'state' : undefined),
-          performancePoints: data.performance_points !== null && data.performance_points !== undefined ? Number(data.performance_points) : 0,
-          performanceTier: (data.performance_tier || 'Developing') as PerformanceTier,
-          totalAssignedComplaints: Number(data.total_assigned_complaints || 0),
-          resolvedComplaints: Number(data.resolved_complaints || 0),
-          pendingComplaints: Number(data.pending_complaints || 0),
-          escalatedComplaints: Number(data.escalated_complaints || 0),
-          slaCompliantCount: Number(data.sla_compliant_count || 0),
-          slaComplianceRate: Number(data.sla_compliance_rate || 0),
-          avgResolutionHours: Number(data.avg_resolution_hours || 0),
-          criticalCasesResolved: Number(data.critical_cases_resolved || 0),
-          citizenSatisfactionScore: Number(data.citizen_satisfaction_score || 0),
-          warningsCount: Number(data.warnings_count || 0),
-          promotionRecommendation: (data.promotion_recommendation || 'Standard Monitoring') as PromotionRecommendationStatus,
-          promotionRecommendationNotes: data.promotion_recommendation_notes || undefined,
-        },
-        passwordHash: data.password_hash,
+        user: mapUserRow(data),
+        passwordHash: data.password_hash || null,
       };
     }
 
@@ -1839,6 +2256,10 @@ export class Database {
 
     const passHash = passwordHash || (user as any).password_hash || (user as any).passwordHash || null;
 
+    const isAutoApproved = user.role === 'citizen' || user.role === 'student' || user.role === 'university' || user.role === 'industry' || user.role === 'admin' || user.role === 'super_admin';
+    const approvalStatus = user.approvalStatus || (isAutoApproved ? 'APPROVED' : 'PENDING_APPROVAL');
+    const accountStatus = user.accountStatus || 'active';
+
     if (activeMode === DbMode.POSTGRES && pgPool) {
       await pgPool.query(
         `INSERT INTO users (
@@ -1848,8 +2269,20 @@ export class Database {
           company_type, industry_domain, website, company_description, areas_of_expertise,
           scientist_verification_status, research_field, orcid_id, google_scholar_url, research_experience, supporting_document_url,
           hierarchy_level, subdivision, block, jurisdiction_scope,
+          approval_status, account_status, department_id, employee_id,
+          qualification, specialization, experience,
           profile_photo_url, preferred_language, password_hash, created_at, updated_at
-        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, NOW(), NOW())`,
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7,
+          $8, $9, $10, $11, $12,
+          $13, $14, $15, $16, $17, $18,
+          $19, $20, $21, $22, $23,
+          $24, $25, $26, $27, $28, $29,
+          $30, $31, $32, $33,
+          $34, $35, $36, $37,
+          $38, $39, $40,
+          $41, $42, $43, NOW(), NOW()
+        )`,
         [
           userId,
           fullName,
@@ -1880,15 +2313,24 @@ export class Database {
           user.googleScholarUrl || null,
           user.researchExperience || null,
           user.supportingDocumentUrl || null,
-          user.hierarchyLevel || (user.role === 'government' ? 'state' : null),
+          user.hierarchyLevel || (user.role === 'government' || user.role === 'government_employee' ? 'state' : null),
           user.subdivision || null,
           user.block || null,
-          user.jurisdictionScope || (user.role === 'government' ? 'state' : null),
+          user.jurisdictionScope || (user.role === 'government' || user.role === 'government_employee' ? 'state' : null),
+          approvalStatus,
+          accountStatus,
+          user.departmentId || null,
+          user.employeeId || null,
+          user.qualification || null,
+          user.specialization || null,
+          user.experience || null,
           user.profilePhotoUrl || null,
           user.preferredLanguage || 'en',
           passHash,
         ]
       );
+      user.approvalStatus = approvalStatus;
+      user.accountStatus = accountStatus;
       return user;
     }
 
@@ -1923,15 +2365,24 @@ export class Database {
         google_scholar_url: user.googleScholarUrl || null,
         research_experience: user.researchExperience || null,
         supporting_document_url: user.supportingDocumentUrl || null,
-        hierarchy_level: user.hierarchyLevel || (user.role === 'government' ? 'state' : null),
+        hierarchy_level: user.hierarchyLevel || (user.role === 'government' || user.role === 'government_employee' ? 'state' : null),
         subdivision: user.subdivision || null,
         block: user.block || null,
-        jurisdiction_scope: user.jurisdictionScope || (user.role === 'government' ? 'state' : null),
+        jurisdiction_scope: user.jurisdictionScope || (user.role === 'government' || user.role === 'government_employee' ? 'state' : null),
+        approval_status: approvalStatus,
+        account_status: accountStatus,
+        department_id: user.departmentId || null,
+        employee_id: user.employeeId || null,
+        qualification: user.qualification || null,
+        specialization: user.specialization || null,
+        experience: user.experience || null,
         profile_photo_url: user.profilePhotoUrl || null,
         preferred_language: user.preferredLanguage || 'en',
-        password_hash: passwordHash || null,
+        password_hash: passHash || null,
       });
       if (error) throw error;
+      user.approvalStatus = approvalStatus;
+      user.accountStatus = accountStatus;
       return user;
     }
 
@@ -2541,7 +2992,16 @@ export class Database {
              current_authority_level = $17, current_authority = $18, assigned_department = $19,
              assigned_district = $20, assigned_subdivision = $21, assigned_block = $22,
              sla_deadline = $23, sla_hours = $24, escalation_level = $25, escalation_history = $26,
-             is_escalated = $27, raw_record = $28
+             is_escalated = $27, raw_record = $28,
+             department_id = COALESCE($30, department_id),
+             assigned_employee_id = COALESCE($31, assigned_employee_id),
+             assigned_employee_name = COALESCE($32, assigned_employee_name),
+             assignment_status = COALESCE($33, assignment_status),
+             zone_id = COALESCE($34, zone_id),
+             area_id = COALESCE($35, area_id),
+             assigned_university = $36,
+             solution_matches = $37,
+             evidence_photos = COALESCE($38, evidence_photos)
          WHERE id = $29`,
         [
           sanitizedRecord.title,
@@ -2573,6 +3033,17 @@ export class Database {
           sanitizedRecord.isEscalated ?? false,
           JSON.stringify(sanitizedRecord),
           sanitizedRecord.id,
+          sanitizedRecord.departmentId || null,
+          sanitizedRecord.assignedEmployeeId || null,
+          sanitizedRecord.assignedEmployeeName || null,
+          sanitizedRecord.assignmentStatus || null,
+          sanitizedRecord.zoneId || null,
+          sanitizedRecord.areaId || null,
+          sanitizedRecord.assignedUniversity || null,
+          JSON.stringify(sanitizedRecord.solutionMatches || []),
+          sanitizedRecord.evidencePhotos && sanitizedRecord.evidencePhotos.length > 0
+            ? JSON.stringify(sanitizedRecord.evidencePhotos)
+            : (sanitizedRecord.photos && sanitizedRecord.photos.length > 0 ? JSON.stringify(sanitizedRecord.photos) : null),
         ]
       );
       return sanitizedRecord;
@@ -2620,24 +3091,30 @@ export class Database {
     throw new DatabaseConnectionError();
   }
 
-  // 13. UPDATE GROUND AUTHORITY IMPLEMENTATION STATUS
+  // 13. UPDATE GROUND AUTHORITY IMPLEMENTATION STATUS & DEPARTMENT ASSIGNMENT
   static async updateAuthorityStatus(
     id: string,
     authorityStatus: string,
     actionRequired?: string,
     evidence?: string[],
     notes?: string,
-    actor?: string
+    actor?: string,
+    assignedDepartment?: string,
+    assignedAuthority?: string
   ): Promise<Problem | null> {
     this.checkConnected();
     const existing = await this.getChallengeById(id);
     if (!existing) return null;
 
+    const deptNote = assignedDepartment && assignedDepartment !== existing.assignedDepartment
+      ? ` Department assigned/confirmed: "${assignedDepartment}".`
+      : '';
+
     const timelineEntry = {
       stage: existing.status,
       date: new Date().toISOString().split('T')[0],
       actor: actor || existing.assignedAuthority || 'Implementing Authority',
-      notes: notes || `Ground Action Log: Authority status changed to "${authorityStatus}".`,
+      notes: (notes || `Ground Action Log: Authority status changed to "${authorityStatus}".`) + deptNote,
     };
 
     const updatedEvidence = evidence && evidence.length > 0
@@ -2649,6 +3126,11 @@ export class Database {
       authorityStatus: authorityStatus as any,
       authorityActionRequired: actionRequired !== undefined ? actionRequired : existing.authorityActionRequired,
       authorityVerificationEvidence: updatedEvidence,
+      resolutionPhotos: evidence && evidence.length > 0 ? Array.from(new Set([...(existing.resolutionPhotos || []), ...evidence])) : (existing.resolutionPhotos || []),
+      assignedDepartment: assignedDepartment || existing.assignedDepartment,
+      authorityDepartment: assignedDepartment || existing.authorityDepartment,
+      assignedAuthority: assignedAuthority || existing.assignedAuthority,
+      currentAuthority: assignedAuthority || existing.currentAuthority,
       timelineUpdates: [...(existing.timelineUpdates || []), timelineEntry],
     };
 
@@ -3962,6 +4444,11 @@ export class Database {
       escalationLevel: nextEscalationLevel,
       escalationHistory: updatedHistory,
       isEscalated: true,
+      escalatedAt: record.escalatedAt || record.timestamp || new Date().toISOString(),
+      escalatedBy: record.triggeredBy || record.actor || 'Automatic Escalation Engine',
+      escalationReason: record.reason,
+      status: 'Escalated' as any,
+      authorityStatus: 'Escalated' as any,
       timelineUpdates: [...(existing.timelineUpdates || []), timelineEntry],
     };
 
@@ -4660,7 +5147,2377 @@ export class Database {
 
     return null;
   }
+
+  // ==========================================
+  // COMPLAINT CLUSTERING & AREA WORK ORDERS
+  // ==========================================
+  static async getClusters(filters?: {
+    district?: string;
+    category?: string;
+    status?: string;
+    department?: string;
+    isInnovationChallenge?: boolean;
+  }): Promise<ComplaintCluster[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const conditions: string[] = [];
+      const values: any[] = [];
+      let idx = 1;
+
+      if (filters?.district && filters.district !== 'All') {
+        conditions.push(`district ILIKE $${idx++}`);
+        values.push(filters.district);
+      }
+      if (filters?.category && filters.category !== 'All') {
+        conditions.push(`category ILIKE $${idx++}`);
+        values.push(filters.category);
+      }
+      if (filters?.status && filters.status !== 'All') {
+        conditions.push(`status = $${idx++}`);
+        values.push(filters.status);
+      }
+      if (filters?.department && filters.department !== 'All') {
+        conditions.push(`department ILIKE $${idx++}`);
+        values.push(filters.department);
+      }
+      if (filters?.isInnovationChallenge !== undefined) {
+        conditions.push(`is_innovation_challenge = $${idx++}`);
+        values.push(filters.isInnovationChallenge);
+      }
+
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+      const query = `SELECT * FROM complaint_clusters ${whereClause} ORDER BY created_at DESC`;
+      const res = await pgPool.query(query, values);
+      return res.rows.map(mapClusterRow);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      let q = supabase.from('complaint_clusters').select('*');
+      if (filters?.district && filters.district !== 'All') q = q.ilike('district', filters.district);
+      if (filters?.category && filters.category !== 'All') q = q.ilike('category', filters.category);
+      if (filters?.status && filters.status !== 'All') q = q.eq('status', filters.status);
+      if (filters?.department && filters.department !== 'All') q = q.ilike('department', filters.department);
+      if (filters?.isInnovationChallenge !== undefined) q = q.eq('is_innovation_challenge', filters.isInnovationChallenge);
+      const { data, error } = await q.order('created_at', { ascending: false });
+      if (error) throw error;
+      return (data || []).map(mapClusterRow);
+    }
+
+    return [];
+  }
+
+  static async getClusterById(id: string): Promise<ComplaintCluster | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query('SELECT * FROM complaint_clusters WHERE id = $1 LIMIT 1', [id]);
+      if (res.rows.length === 0) return null;
+      const cluster = mapClusterRow(res.rows[0]);
+      if (cluster.complaintIds && cluster.complaintIds.length > 0) {
+        const compRes = await pgPool.query(
+          'SELECT citizen_id, reported_by, raw_record FROM challenges WHERE id = ANY($1)',
+          [cluster.complaintIds]
+        );
+        cluster.memberComplaints = compRes.rows.map((row) => ({
+          ...(row.raw_record as Problem),
+          citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
+          reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
+        }));
+      }
+      return cluster;
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase.from('complaint_clusters').select('*').eq('id', id).maybeSingle();
+      if (error || !data) return null;
+      const cluster = mapClusterRow(data);
+      if (cluster.complaintIds && cluster.complaintIds.length > 0) {
+        const { data: cData } = await supabase
+          .from('challenges')
+          .select('citizen_id, reported_by, raw_record')
+          .in('id', cluster.complaintIds);
+        cluster.memberComplaints = (cData || []).map((row: any) => ({
+          ...(row.raw_record as Problem),
+          citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
+          reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
+        }));
+      }
+      return cluster;
+    }
+
+    return null;
+  }
+
+  static async createCluster(data: Partial<ComplaintCluster>): Promise<ComplaintCluster> {
+    this.checkConnected();
+    const id = data.id || `cluster_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const title = data.title || 'Area Complaint Cluster';
+    const area = data.area || 'Urban Sector';
+    const district = data.district || 'Ranchi';
+    const category = data.category || 'Roads & Transport';
+    const department = data.department || 'Road Construction Department (RCD)';
+    const centerCoords = data.centerCoordinates || { lat: 23.3441, lng: 85.3096 };
+    const radiusMeters = data.radiusMeters || 500;
+    const complaintIds = Array.isArray(data.complaintIds) ? data.complaintIds : [];
+    const complaintCount = complaintIds.length || data.complaintCount || 1;
+    const severity = data.severity || 'High';
+    const status = data.status || 'Suggested';
+    const aiSimScore = data.aiSimilarityScore || 85;
+    const aiSummary = data.aiSummary || null;
+    const suggestedAction = data.suggestedAction || 'Area-level inspection and remediation of multiple related complaints.';
+    const suggestedTeam = data.suggestedTeam || null;
+    const isChallenge = Boolean(data.isInnovationChallenge);
+
+    const clusterType = data.clusterType || (Boolean(data.isDuplicateCluster) ? 'duplicate' : 'related');
+    const isDuplicate = clusterType === 'duplicate' || Boolean(data.isDuplicateCluster);
+    const isRelated = !isDuplicate;
+    const categories = data.categories && data.categories.length > 0 ? data.categories : [category];
+    const primaryComplaintId = data.primaryComplaintId || (complaintIds.length > 0 ? complaintIds[0] : null);
+    const representativeTitle = data.representativeComplaintTitle || title;
+    const operationalExplanation = data.operationalExplanation || (
+      isDuplicate
+        ? 'AI identified multiple reports describing essentially the same issue in this locality. Consolidated into a single duplicate cluster.'
+        : 'These complaints are geographically close and operationally related, so one coordinated field response may resolve multiple issues.'
+    );
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `INSERT INTO complaint_clusters (
+          id, title, area, district, category, department,
+          center_coordinates, radius_meters, complaint_count, complaint_ids,
+          severity, status, ai_similarity_score, ai_summary,
+          suggested_action, suggested_team, is_innovation_challenge,
+          cluster_type, categories, primary_complaint_id, representative_complaint_title,
+          operational_explanation, is_duplicate_cluster, is_related_area_cluster,
+          created_at, updated_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, NOW(), NOW())
+        ON CONFLICT (id) DO UPDATE SET
+          title = EXCLUDED.title,
+          complaint_count = EXCLUDED.complaint_count,
+          complaint_ids = EXCLUDED.complaint_ids,
+          radius_meters = EXCLUDED.radius_meters,
+          severity = EXCLUDED.severity,
+          ai_similarity_score = EXCLUDED.ai_similarity_score,
+          ai_summary = EXCLUDED.ai_summary,
+          suggested_action = EXCLUDED.suggested_action,
+          suggested_team = EXCLUDED.suggested_team,
+          cluster_type = EXCLUDED.cluster_type,
+          categories = EXCLUDED.categories,
+          primary_complaint_id = EXCLUDED.primary_complaint_id,
+          representative_complaint_title = EXCLUDED.representative_complaint_title,
+          operational_explanation = EXCLUDED.operational_explanation,
+          is_duplicate_cluster = EXCLUDED.is_duplicate_cluster,
+          is_related_area_cluster = EXCLUDED.is_related_area_cluster,
+          updated_at = NOW()
+        RETURNING *`,
+        [
+          id, title, area, district, category, department,
+          JSON.stringify(centerCoords), radiusMeters, complaintCount, JSON.stringify(complaintIds),
+          severity, status, aiSimScore, aiSummary,
+          suggestedAction, suggestedTeam, isChallenge,
+          clusterType, JSON.stringify(categories), primaryComplaintId, representativeTitle,
+          operationalExplanation, isDuplicate, isRelated
+        ]
+      );
+
+      if (complaintIds.length > 0) {
+        await pgPool.query(
+          `UPDATE challenges SET cluster_id = $1 WHERE id = ANY($2)`,
+          [id, complaintIds]
+        );
+      }
+
+      return mapClusterRow(res.rows[0]);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const record = {
+        id,
+        title,
+        area,
+        district,
+        category,
+        department,
+        center_coordinates: centerCoords,
+        radius_meters: radiusMeters,
+        complaint_count: complaintCount,
+        complaint_ids: complaintIds,
+        severity,
+        status,
+        ai_similarity_score: aiSimScore,
+        ai_summary: aiSummary,
+        suggested_action: suggestedAction,
+        suggested_team: suggestedTeam,
+        is_innovation_challenge: isChallenge,
+        cluster_type: clusterType,
+        categories: JSON.stringify(categories),
+        primary_complaint_id: primaryComplaintId,
+        representative_complaint_title: representativeTitle,
+        operational_explanation: operationalExplanation,
+        is_duplicate_cluster: isDuplicate,
+        is_related_area_cluster: isRelated,
+        updated_at: new Date().toISOString(),
+      };
+      const { data: res, error } = await supabase.from('complaint_clusters').upsert(record).select().single();
+      if (error) throw error;
+      if (complaintIds.length > 0) {
+        await supabase.from('challenges').update({ cluster_id: id }).in('id', complaintIds);
+      }
+      return mapClusterRow(res);
+    }
+
+    throw new DatabaseConnectionError();
+  }
+
+  static async verifyCluster(id: string, verifiedBy: string, notes?: string): Promise<ComplaintCluster | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `UPDATE complaint_clusters
+         SET status = 'Verified', verified_by = $2, verified_at = NOW(), updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id, verifiedBy]
+      );
+      if (res.rows.length === 0) return null;
+      return mapClusterRow(res.rows[0]);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('complaint_clusters')
+        .update({ status: 'Verified', verified_by: verifiedBy, verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error || !data) return null;
+      return mapClusterRow(data);
+    }
+
+    return null;
+  }
+
+  static async rejectCluster(id: string, rejectionReason: string, verifiedBy: string): Promise<ComplaintCluster | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `UPDATE complaint_clusters
+         SET status = 'Rejected', rejection_reason = $2, verified_by = $3, verified_at = NOW(), updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id, rejectionReason, verifiedBy]
+      );
+      if (res.rows.length === 0) return null;
+      await pgPool.query(`UPDATE challenges SET cluster_id = NULL WHERE cluster_id = $1`, [id]);
+      return mapClusterRow(res.rows[0]);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('complaint_clusters')
+        .update({ status: 'Rejected', rejection_reason: rejectionReason, verified_by: verifiedBy, verified_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error || !data) return null;
+      await supabase.from('challenges').update({ cluster_id: null }).eq('cluster_id', id);
+      return mapClusterRow(data);
+    }
+
+    return null;
+  }
+
+  static async assignClusterWorkOrder(
+    id: string,
+    assignedTeam: string,
+    assignedAuthority: string,
+    actionNotes?: string,
+    actorName?: string
+  ): Promise<ComplaintCluster | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `UPDATE complaint_clusters
+         SET status = 'Assigned', assigned_team = $2, assigned_authority = $3, assigned_at = NOW(), updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id, assignedTeam, assignedAuthority]
+      );
+      if (res.rows.length === 0) return null;
+      const cluster = mapClusterRow(res.rows[0]);
+
+      if (cluster.complaintIds && cluster.complaintIds.length > 0) {
+        const todayIso = new Date().toISOString().split('T')[0];
+        const updateNote = actionNotes
+          ? `${actionNotes} (Assigned to ${assignedTeam})`
+          : `Assigned to ${assignedTeam} (${assignedAuthority}) under Area Cluster #${cluster.id}.`;
+
+        for (const cId of cluster.complaintIds) {
+          const ch = await this.getChallengeById(cId);
+          if (ch) {
+            ch.authorityStatus = 'Assigned';
+            ch.assignedTeam = assignedTeam;
+            ch.assignedAuthority = assignedAuthority;
+            ch.timelineUpdates = ch.timelineUpdates || [];
+            ch.timelineUpdates.push({
+              stage: 'Assigned',
+              date: todayIso,
+              actor: actorName || 'Government Area Dispatcher',
+              notes: updateNote,
+            });
+            await this.saveUpdatedRecord(ch);
+          }
+        }
+      }
+      return cluster;
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('complaint_clusters')
+        .update({ status: 'Assigned', assigned_team: assignedTeam, assigned_authority: assignedAuthority, assigned_at: new Date().toISOString(), updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error || !data) return null;
+      const cluster = mapClusterRow(data);
+
+      if (cluster.complaintIds && cluster.complaintIds.length > 0) {
+        const todayIso = new Date().toISOString().split('T')[0];
+        const updateNote = actionNotes
+          ? `${actionNotes} (Assigned to ${assignedTeam})`
+          : `Assigned to ${assignedTeam} (${assignedAuthority}) under Area Cluster #${cluster.id}.`;
+
+        for (const cId of cluster.complaintIds) {
+          const ch = await this.getChallengeById(cId);
+          if (ch) {
+            ch.authorityStatus = 'Assigned';
+            ch.assignedTeam = assignedTeam;
+            ch.assignedAuthority = assignedAuthority;
+            ch.timelineUpdates = ch.timelineUpdates || [];
+            ch.timelineUpdates.push({
+              stage: 'Assigned',
+              date: todayIso,
+              actor: actorName || 'Government Area Dispatcher',
+              notes: updateNote,
+            });
+            await this.saveUpdatedRecord(ch);
+          }
+        }
+      }
+      return cluster;
+    }
+
+    return null;
+  }
+
+  static async promoteClusterToInnovationChallenge(id: string, actorName?: string, notes?: string): Promise<ComplaintCluster | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `UPDATE complaint_clusters
+         SET is_innovation_challenge = TRUE, updated_at = NOW()
+         WHERE id = $1
+         RETURNING *`,
+        [id]
+      );
+      if (res.rows.length === 0) return null;
+      const cluster = mapClusterRow(res.rows[0]);
+
+      if (cluster.complaintIds && cluster.complaintIds.length > 0) {
+        await pgPool.query(
+          `UPDATE challenges SET is_promoted_challenge = TRUE WHERE id = ANY($1)`,
+          [cluster.complaintIds]
+        );
+      }
+      return cluster;
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('complaint_clusters')
+        .update({ is_innovation_challenge: true, updated_at: new Date().toISOString() })
+        .eq('id', id)
+        .select()
+        .single();
+      if (error || !data) return null;
+      const cluster = mapClusterRow(data);
+
+      if (cluster.complaintIds && cluster.complaintIds.length > 0) {
+        await supabase.from('challenges').update({ is_promoted_challenge: true }).in('id', cluster.complaintIds);
+      }
+      return cluster;
+    }
+    return null;
+  }
+
+  // ==========================================
+  // IDEA AI ASSESSMENTS (12-METRIC EVALUATION)
+  // ==========================================
+  static async saveIdeaAssessment(assessment: IdeaAiAssessment): Promise<IdeaAiAssessment> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `INSERT INTO idea_ai_assessments (
+          id, innovation_id, challenge_id, author_id,
+          overall_potential_score, feasibility_score, feasibility_reason,
+          scalability_score, scalability_reason,
+          cost_efficiency_score, cost_efficiency_reason,
+          impact_score, impact_reason,
+          technical_complexity, estimated_cost, estimated_timeline,
+          required_technologies, required_infrastructure,
+          major_risks, implementation_requirements, recommendations,
+          ai_explanation, model_identifier, assessed_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+          $17, $18, $19, $20, $21, $22, $23, NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          overall_potential_score = EXCLUDED.overall_potential_score,
+          feasibility_score = EXCLUDED.feasibility_score,
+          feasibility_reason = EXCLUDED.feasibility_reason,
+          scalability_score = EXCLUDED.scalability_score,
+          scalability_reason = EXCLUDED.scalability_reason,
+          cost_efficiency_score = EXCLUDED.cost_efficiency_score,
+          cost_efficiency_reason = EXCLUDED.cost_efficiency_reason,
+          impact_score = EXCLUDED.impact_score,
+          impact_reason = EXCLUDED.impact_reason,
+          technical_complexity = EXCLUDED.technical_complexity,
+          estimated_cost = EXCLUDED.estimated_cost,
+          estimated_timeline = EXCLUDED.estimated_timeline,
+          required_technologies = EXCLUDED.required_technologies,
+          required_infrastructure = EXCLUDED.required_infrastructure,
+          major_risks = EXCLUDED.major_risks,
+          implementation_requirements = EXCLUDED.implementation_requirements,
+          recommendations = EXCLUDED.recommendations,
+          ai_explanation = EXCLUDED.ai_explanation,
+          assessed_at = NOW()
+        RETURNING *`,
+        [
+          assessment.id,
+          assessment.innovationId,
+          assessment.challengeId,
+          assessment.authorId,
+          assessment.overallPotentialScore,
+          assessment.feasibilityScore,
+          assessment.feasibilityReason,
+          assessment.scalabilityScore,
+          assessment.scalabilityReason,
+          assessment.costEfficiencyScore,
+          assessment.costEfficiencyReason,
+          assessment.impactScore,
+          assessment.impactReason,
+          assessment.technicalComplexity,
+          assessment.estimatedCost || null,
+          assessment.estimatedTimeline || null,
+          JSON.stringify(assessment.requiredTechnologies || []),
+          JSON.stringify(assessment.requiredInfrastructure || []),
+          JSON.stringify(assessment.majorRisks || []),
+          JSON.stringify(assessment.implementationRequirements || []),
+          JSON.stringify(assessment.recommendations || []),
+          assessment.aiExplanation || '',
+          assessment.modelIdentifier || 'Gemini-Flash',
+        ]
+      );
+      return mapAssessmentRow(res.rows[0]);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const record = {
+        id: assessment.id,
+        innovation_id: assessment.innovationId,
+        challenge_id: assessment.challengeId,
+        author_id: assessment.authorId,
+        overall_potential_score: assessment.overallPotentialScore,
+        feasibility_score: assessment.feasibilityScore,
+        feasibility_reason: assessment.feasibilityReason,
+        scalability_score: assessment.scalabilityScore,
+        scalability_reason: assessment.scalabilityReason,
+        cost_efficiency_score: assessment.costEfficiencyScore,
+        cost_efficiency_reason: assessment.costEfficiencyReason,
+        impact_score: assessment.impactScore,
+        impact_reason: assessment.impactReason,
+        technical_complexity: assessment.technicalComplexity,
+        estimated_cost: assessment.estimatedCost || null,
+        estimated_timeline: assessment.estimatedTimeline || null,
+        required_technologies: assessment.requiredTechnologies || [],
+        required_infrastructure: assessment.requiredInfrastructure || [],
+        major_risks: assessment.majorRisks || [],
+        implementation_requirements: assessment.implementationRequirements || [],
+        recommendations: assessment.recommendations || [],
+        ai_explanation: assessment.aiExplanation || '',
+        model_identifier: assessment.modelIdentifier || 'Gemini-Flash',
+        assessed_at: new Date().toISOString(),
+      };
+      const { data, error } = await supabase.from('idea_ai_assessments').upsert(record).select().single();
+      if (error) throw error;
+      return mapAssessmentRow(data);
+    }
+
+    throw new DatabaseConnectionError();
+  }
+
+  static async getIdeaAssessment(innovationId: string): Promise<IdeaAiAssessment | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        'SELECT * FROM idea_ai_assessments WHERE innovation_id = $1 ORDER BY assessed_at DESC LIMIT 1',
+        [innovationId]
+      );
+      if (res.rows.length === 0) return null;
+      return mapAssessmentRow(res.rows[0]);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('idea_ai_assessments')
+        .select('*')
+        .eq('innovation_id', innovationId)
+        .order('assessed_at', { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (error || !data) return null;
+      return mapAssessmentRow(data);
+    }
+
+    return null;
+  }
+
+  // ==========================================
+  // GOVERNMENT PROBLEM <-> STUDENT IDEA MATCHING
+  // ==========================================
+  static async saveIdeaProblemMatches(matches: IdeaProblemMatch[]): Promise<void> {
+    this.checkConnected();
+    if (!matches || matches.length === 0) return;
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      for (const m of matches) {
+        await pgPool.query(
+          `INSERT INTO idea_problem_matches (
+            id, innovation_id, challenge_id, match_score, match_reason,
+            addressed_complaint_ids, relevant_department, area, matched_at
+          ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, NOW())
+          ON CONFLICT (id) DO UPDATE SET
+            match_score = EXCLUDED.match_score,
+            match_reason = EXCLUDED.match_reason,
+            addressed_complaint_ids = EXCLUDED.addressed_complaint_ids,
+            relevant_department = EXCLUDED.relevant_department,
+            area = EXCLUDED.area,
+            matched_at = NOW()`,
+          [
+            m.id,
+            m.innovationId,
+            m.challengeId,
+            m.matchScore,
+            m.matchReason,
+            JSON.stringify(m.addressedComplaintIds || []),
+            m.relevantDepartment || null,
+            m.area || null,
+          ]
+        );
+      }
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const records = matches.map((m) => ({
+        id: m.id,
+        innovation_id: m.innovationId,
+        challenge_id: m.challengeId,
+        match_score: m.matchScore,
+        match_reason: m.matchReason,
+        addressed_complaint_ids: m.addressedComplaintIds || [],
+        relevant_department: m.relevantDepartment || null,
+        area: m.area || null,
+        matched_at: new Date().toISOString(),
+      }));
+      await supabase.from('idea_problem_matches').upsert(records);
+    }
+  }
+
+  static async getIdeaProblemMatches(innovationId: string): Promise<IdeaProblemMatch[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `SELECT m.*, c.title as challenge_title, c.category as challenge_category, c.district as challenge_district, c.status as challenge_status
+         FROM idea_problem_matches m
+         LEFT JOIN challenges c ON m.challenge_id = c.id
+         WHERE m.innovation_id = $1
+         ORDER BY m.match_score DESC`,
+        [innovationId]
+      );
+      return res.rows.map((row) => ({
+        ...mapMatchRow(row),
+        challengeTitle: row.challenge_title,
+        challengeCategory: row.challenge_category,
+        challengeDistrict: row.challenge_district,
+        challengeStatus: row.challenge_status,
+      }));
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('idea_problem_matches')
+        .select('*, challenges:challenge_id (title, category, district, status)')
+        .eq('innovation_id', innovationId)
+        .order('match_score', { ascending: false });
+      if (error) throw error;
+      return (data || []).map((row: any) => ({
+        ...mapMatchRow(row),
+        challengeTitle: row.challenges?.title,
+        challengeCategory: row.challenges?.category,
+        challengeDistrict: row.challenges?.district,
+        challengeStatus: row.challenges?.status,
+      }));
+    }
+
+    return [];
+  }
+
+  static async getProblemIdeaMatches(challengeId: string): Promise<IdeaProblemMatch[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `SELECT * FROM idea_problem_matches WHERE challenge_id = $1 ORDER BY match_score DESC`,
+        [challengeId]
+      );
+      return res.rows.map(mapMatchRow);
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('idea_problem_matches')
+        .select('*')
+        .eq('challenge_id', challengeId)
+        .order('match_score', { ascending: false });
+      if (error) throw error;
+      return (data || []).map(mapMatchRow);
+    }
+
+    return [];
+  }
+
+  static async getInnovationChallenges(): Promise<Problem[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      const res = await pgPool.query(
+        `SELECT citizen_id, reported_by, raw_record
+         FROM challenges
+         WHERE withdrawn = false AND (is_promoted_challenge = TRUE OR severity = 'Critical' OR impact_score >= 80)
+         ORDER BY impact_score DESC, created_timestamp DESC`
+      );
+      return res.rows.map((row) => ({
+        ...(row.raw_record as Problem),
+        citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
+        reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
+      }));
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      const { data, error } = await supabase
+        .from('challenges')
+        .select('citizen_id, reported_by, raw_record')
+        .eq('withdrawn', false)
+        .order('created_timestamp', { ascending: false });
+      if (error) throw error;
+      const filtered = (data || []).filter((d: any) => {
+        const raw = d.raw_record as Problem;
+        return raw?.isPromotedChallenge === true || raw?.severity === 'Critical' || (raw?.impactScore || 0) >= 80;
+      });
+      return filtered.map((row: any) => ({
+        ...(row.raw_record as Problem),
+        citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
+        reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
+      }));
+    }
+
+    return [];
+  }
+
+  // ==========================================
+  // DEPARTMENT MANAGEMENT METHODS
+  // ==========================================
+  static normalizeDepartmentKey(dept: string): string {
+    return normalizeDepartmentKey(dept);
+  }
+
+  static getDepartmentName(deptKeyOrName: string): string {
+    const key = normalizeDepartmentKey(deptKeyOrName);
+    const match = DEFAULT_DEPARTMENTS.find((d) => d.id === key);
+    return match ? match.name : deptKeyOrName || 'Municipal Corporation';
+  }
+
+  static async getDepartments(): Promise<Department[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(
+          `SELECT d.*, 
+                  (SELECT COUNT(*)::int FROM users u WHERE (u.department = d.name OR u.department_id = d.id) AND (u.account_status = 'active' OR u.account_status IS NULL)) as employee_count,
+                  (SELECT COUNT(*)::int FROM challenges c WHERE (c.assigned_department = d.name OR c.authority_department = d.name OR c.department_id = d.id) AND c.withdrawn = false) as complaint_count
+           FROM departments d
+           ORDER BY d.name ASC`
+        );
+        if (res.rows.length > 0) {
+          return res.rows.map((r) => ({
+            id: r.id,
+            name: r.name,
+            code: r.code,
+            description: r.description || undefined,
+            status: (r.status || 'active') as 'active' | 'inactive',
+            employeeCount: Number(r.employee_count || 0),
+            complaintCount: Number(r.complaint_count || 0),
+            createdAt: r.created_at ? new Date(r.created_at).toISOString() : undefined,
+            updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : undefined,
+          }));
+        }
+      } catch (err: any) {
+        console.warn('⚠️ [CIVINOVA Database] Error querying departments from Postgres:', err?.message);
+      }
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data, error } = await supabase.from('departments').select('*').order('name', { ascending: true });
+        if (!error && data && data.length > 0) {
+          const challenges = await this.getChallenges();
+          return data.map((r: any) => {
+            const complaintCount = challenges.filter(
+              (c) => (c.assignedDepartment === r.name || c.authorityDepartment === r.name || c.departmentId === r.id) && !c.withdrawn
+            ).length;
+            return {
+              id: r.id,
+              name: r.name,
+              code: r.code,
+              description: r.description || undefined,
+              status: (r.status || 'active') as 'active' | 'inactive',
+              employeeCount: 0,
+              complaintCount,
+              createdAt: r.created_at ? new Date(r.created_at).toISOString() : undefined,
+              updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : undefined,
+            };
+          });
+        }
+      } catch (err) {
+        // Fallback to memory
+      }
+    }
+
+    return memoryDepartments;
+  }
+
+  static async getDepartmentById(id: string): Promise<Department | null> {
+    const list = await this.getDepartments();
+    const cleanId = id.trim().toLowerCase();
+    return list.find((d) => d.id.toLowerCase() === cleanId || d.code.toLowerCase() === cleanId || d.name.toLowerCase() === cleanId) || null;
+  }
+
+  static async createDepartment(dept: Partial<Department>): Promise<Department> {
+    this.checkConnected();
+    const id = dept.id || `dept-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const code = (dept.code || dept.name || id).toUpperCase().replace(/[^A-Z0-9]/g, '_').slice(0, 20);
+    const newDept: Department = {
+      id,
+      name: dept.name!.trim(),
+      code,
+      description: dept.description?.trim(),
+      status: (dept.status || 'active') as 'active' | 'inactive',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      employeeCount: 0,
+      complaintCount: 0,
+    };
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        await pgPool.query(
+          `INSERT INTO departments (id, name, code, description, status, created_at, updated_at)
+           VALUES ($1, $2, $3, $4, $5, NOW(), NOW())`,
+          [newDept.id, newDept.name, newDept.code, newDept.description || null, newDept.status]
+        );
+      } catch (err: any) {
+        console.warn('Postgres department create warning:', err?.message);
+      }
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        await supabase.from('departments').insert({
+          id: newDept.id,
+          name: newDept.name,
+          code: newDept.code,
+          description: newDept.description,
+          status: newDept.status,
+        });
+      } catch {}
+    }
+
+    const existingIdx = memoryDepartments.findIndex((d) => d.id === newDept.id || d.code === newDept.code);
+    if (existingIdx >= 0) {
+      memoryDepartments[existingIdx] = newDept;
+    } else {
+      memoryDepartments.push(newDept);
+    }
+
+    return newDept;
+  }
+
+  static async updateDepartment(id: string, updates: Partial<Department>): Promise<Department | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        await pgPool.query(
+          `UPDATE departments
+           SET name = COALESCE($1, name),
+               description = COALESCE($2, description),
+               status = COALESCE($3, status),
+               updated_at = NOW()
+           WHERE id = $4 OR code = $4`,
+          [updates.name || null, updates.description || null, updates.status || null, id]
+        );
+      } catch {}
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const patch: any = { updated_at: new Date().toISOString() };
+        if (updates.name) patch.name = updates.name;
+        if (updates.description !== undefined) patch.description = updates.description;
+        if (updates.status) patch.status = updates.status;
+        await supabase.from('departments').update(patch).or(`id.eq.${id},code.eq.${id}`);
+      } catch {}
+    }
+
+    const dept = memoryDepartments.find((d) => d.id === id || d.code === id);
+    if (dept) {
+      if (updates.name) dept.name = updates.name;
+      if (updates.description !== undefined) dept.description = updates.description;
+      if (updates.status) dept.status = updates.status;
+      dept.updatedAt = new Date().toISOString();
+      return dept;
+    }
+
+    return await this.getDepartmentById(id);
+  }
+
+  static async toggleDepartmentStatus(id: string): Promise<Department | null> {
+    const current = await this.getDepartmentById(id);
+    if (!current) return null;
+    const newStatus = current.status === 'active' ? 'inactive' : 'active';
+    return await this.updateDepartment(id, { status: newStatus });
+  }
+
+  // ==========================================
+  // ADMIN USER MANAGEMENT & APPROVAL WORKFLOW
+  // ==========================================
+  static async getAllUsersForAdmin(filters?: {
+    role?: string;
+    status?: string;
+    approvalStatus?: string;
+    department?: string;
+    search?: string;
+  }): Promise<UserProfile[]> {
+    this.checkConnected();
+    let users: AuthUser[] = [];
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(`SELECT * FROM users ORDER BY created_at DESC`);
+        users = res.rows.map((r) => mapUserRow(r));
+      } catch (err: any) {
+        console.warn('Error fetching all users in Postgres:', err?.message);
+      }
+    }
+
+    if (users.length === 0 && activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data, error } = await supabase.from('users').select('*').order('created_at', { ascending: false });
+        if (!error && data) {
+          users = data.map((r: any) => mapUserRow(r));
+        }
+      } catch {}
+    }
+
+    let filtered = users;
+    if (filters?.role && filters.role !== 'all') {
+      filtered = filtered.filter((u) => {
+        if (filters.role === 'government_employee' || filters.role === 'government') {
+          return u.role === 'government' || u.role === 'government_employee';
+        }
+        return u.role === filters.role;
+      });
+    }
+
+    if (filters?.approvalStatus && filters.approvalStatus !== 'all') {
+      filtered = filtered.filter((u) => u.approvalStatus === filters.approvalStatus);
+    }
+
+    if (filters?.status && filters.status !== 'all') {
+      filtered = filtered.filter((u) => (u.accountStatus || 'active') === filters.status);
+    }
+
+    if (filters?.department && filters.department !== 'all') {
+      filtered = filtered.filter((u) => (u.department || '').toLowerCase().includes(filters.department!.toLowerCase()));
+    }
+
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      filtered = filtered.filter(
+        (u) =>
+          (u.name && u.name.toLowerCase().includes(q)) ||
+          (u.fullName && u.fullName.toLowerCase().includes(q)) ||
+          (u.email && u.email.toLowerCase().includes(q)) ||
+          (u.emailOrPhone && u.emailOrPhone.toLowerCase().includes(q)) ||
+          (u.employeeId && u.employeeId.toLowerCase().includes(q)) ||
+          (u.department && u.department.toLowerCase().includes(q)) ||
+          (u.organization && u.organization.toLowerCase().includes(q))
+      );
+    }
+
+    return filtered as UserProfile[];
+  }
+
+  static async approveUser(userId: string, adminId: string): Promise<UserProfile | null> {
+    this.checkConnected();
+    const adminUser = await this.findUserById(adminId);
+    const adminName = adminUser?.fullName || adminUser?.name || 'CiviNova Administrator';
+    const approvedAt = new Date().toISOString();
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      await pgPool.query(
+        `UPDATE users
+         SET approval_status = 'APPROVED',
+             account_status = 'active',
+             scientist_verification_status = 'VERIFIED',
+             approved_by = $1,
+             approved_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $2`,
+        [adminName, userId]
+      );
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      await supabase
+        .from('users')
+        .update({
+          approval_status: 'APPROVED',
+          account_status: 'active',
+          scientist_verification_status: 'VERIFIED',
+          approved_by: adminName,
+          approved_at: approvedAt,
+          updated_at: approvedAt,
+        })
+        .eq('id', userId);
+    }
+
+    const updated = await this.findUserById(userId);
+
+    if (updated) {
+      await this.addNotification({
+        id: `notif-appr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        title: '✅ Account Approved',
+        message: 'Your CiviNova account has been approved by the administrator. You now have full access to your department dashboard.',
+        timestamp: 'Just now',
+        read: false,
+        type: 'success',
+        targetRole: updated.role,
+      }).catch(() => {});
+
+      await this.createAuditLog({
+        userId: adminId,
+        userName: adminName,
+        userRole: adminUser?.role || 'admin',
+        action: 'USER_APPROVED',
+        targetType: 'user',
+        targetId: userId,
+        details: { targetRole: updated.role, targetName: updated.fullName || updated.name, department: updated.department },
+      }).catch(() => {});
+    }
+
+    return updated as UserProfile | null;
+  }
+
+  static async rejectUser(userId: string, adminId: string, reason?: string): Promise<UserProfile | null> {
+    this.checkConnected();
+    const adminUser = await this.findUserById(adminId);
+    const adminName = adminUser?.fullName || adminUser?.name || 'CiviNova Administrator';
+    const rejectionReason = reason || 'Account registration criteria not met.';
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      await pgPool.query(
+        `UPDATE users
+         SET approval_status = 'REJECTED',
+             account_status = 'deactivated',
+             scientist_verification_status = 'REJECTED',
+             rejection_reason = $1,
+             approved_by = $2,
+             updated_at = NOW()
+         WHERE id = $3`,
+        [rejectionReason, adminName, userId]
+      );
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      await supabase
+        .from('users')
+        .update({
+          approval_status: 'REJECTED',
+          account_status: 'deactivated',
+          scientist_verification_status: 'REJECTED',
+          rejection_reason: rejectionReason,
+          approved_by: adminName,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', userId);
+    }
+
+    const updated = await this.findUserById(userId);
+
+    if (updated) {
+      await this.createAuditLog({
+        userId: adminId,
+        userName: adminName,
+        userRole: adminUser?.role || 'admin',
+        action: 'USER_REJECTED',
+        targetType: 'user',
+        targetId: userId,
+        details: { targetRole: updated.role, targetName: updated.fullName || updated.name, reason: rejectionReason },
+      }).catch(() => {});
+    }
+
+    return updated as UserProfile | null;
+  }
+
+  static async toggleUserAccountStatus(userId: string): Promise<UserProfile | null> {
+    const user = await this.findUserById(userId);
+    if (!user) return null;
+    const newStatus = (user.accountStatus || 'active') === 'active' ? 'deactivated' : 'active';
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      await pgPool.query(
+        `UPDATE users SET account_status = $1, updated_at = NOW() WHERE id = $2`,
+        [newStatus, userId]
+      );
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      await supabase
+        .from('users')
+        .update({ account_status: newStatus, updated_at: new Date().toISOString() })
+        .eq('id', userId);
+    }
+
+    return (await this.findUserById(userId)) as UserProfile | null;
+  }
+
+  // ==========================================
+  // AUDIT LOGS METHODS
+  // ==========================================
+  static async createAuditLog(log: Omit<AuditLog, 'id' | 'createdAt'> & { id?: string; createdAt?: string }): Promise<AuditLog> {
+    const entry: AuditLog = {
+      id: log.id || `audit-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: log.userId,
+      userName: log.userName || 'System',
+      userRole: log.userRole || 'admin',
+      action: log.action,
+      targetType: log.targetType || 'system',
+      targetId: log.targetId || undefined,
+      details: log.details || {},
+      ipAddress: log.ipAddress || '127.0.0.1',
+      createdAt: log.createdAt || new Date().toISOString(),
+    };
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        await pgPool.query(
+          `INSERT INTO audit_logs (id, user_id, user_name, user_role, action, target_type, target_id, details, ip_address, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NOW())`,
+          [entry.id, entry.userId, entry.userName || null, entry.userRole || null, entry.action, entry.targetType || null, entry.targetId || null, JSON.stringify(entry.details || {}), entry.ipAddress || null]
+        );
+      } catch (err: any) {
+        console.warn('Postgres audit_logs insert warning:', err?.message);
+      }
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        await supabase.from('audit_logs').insert({
+          id: entry.id,
+          user_id: entry.userId,
+          user_name: entry.userName,
+          user_role: entry.userRole,
+          action: entry.action,
+          target_type: entry.targetType,
+          target_id: entry.targetId,
+          details: entry.details,
+          ip_address: entry.ipAddress,
+        });
+      } catch {}
+    }
+
+    memoryAuditLogs.unshift(entry);
+    if (memoryAuditLogs.length > 500) memoryAuditLogs.pop();
+
+    return entry;
+  }
+
+  static async getAuditLogs(filters?: { action?: string; userId?: string; limit?: number }): Promise<AuditLog[]> {
+    this.checkConnected();
+    let logs: AuditLog[] = [];
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(`SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT $1`, [filters?.limit || 100]);
+        if (res.rows.length > 0) {
+          logs = res.rows.map((r) => ({
+            id: r.id,
+            userId: r.user_id,
+            userName: r.user_name || undefined,
+            userRole: r.user_role || undefined,
+            action: r.action,
+            targetType: r.target_type || undefined,
+            targetId: r.target_id || undefined,
+            details: typeof r.details === 'string' ? JSON.parse(r.details) : r.details,
+            ipAddress: r.ip_address || undefined,
+            createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+          }));
+        }
+      } catch {}
+    }
+
+    if (logs.length === 0 && activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data, error } = await supabase.from('audit_logs').select('*').order('created_at', { ascending: false }).limit(filters?.limit || 100);
+        if (!error && data && data.length > 0) {
+          logs = data.map((r: any) => ({
+            id: r.id,
+            userId: r.user_id,
+            userName: r.user_name,
+            userRole: r.user_role,
+            action: r.action,
+            targetType: r.target_type,
+            targetId: r.target_id,
+            details: r.details,
+            ipAddress: r.ip_address,
+            createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+          }));
+        }
+      } catch {}
+    }
+
+    if (logs.length === 0) {
+      logs = memoryAuditLogs;
+    }
+
+    if (filters?.action) {
+      logs = logs.filter((l) => l.action.toLowerCase() === filters.action!.toLowerCase());
+    }
+    if (filters?.userId) {
+      logs = logs.filter((l) => l.userId === filters.userId);
+    }
+
+    return logs;
+  }
+
+  // ==========================================
+  // GEO-TAGGED CAMERA MEDIA METHODS
+  // ==========================================
+  static async saveGeoCameraMedia(media: Omit<GeoCameraMedia, 'id'> & { id?: string }): Promise<GeoCameraMedia> {
+    const item: GeoCameraMedia = {
+      id: media.id || `geomedia-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      complaintId: media.complaintId,
+      imageUrl: media.imageUrl,
+      latitude: Number(media.latitude),
+      longitude: Number(media.longitude),
+      accuracy: media.accuracy !== undefined ? Number(media.accuracy) : undefined,
+      address: media.address,
+      capturedAt: media.capturedAt || new Date().toISOString(),
+      cameraSource: media.cameraSource || 'CiviNova Geo Camera',
+      uploadedBy: media.uploadedBy,
+      metadata: media.metadata || {},
+    };
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        await pgPool.query(
+          `INSERT INTO complaint_media (id, complaint_id, uploaded_by, image_url, latitude, longitude, accuracy, address, captured_at, camera_source, metadata)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+          [item.id, item.complaintId || 'standalone', item.uploadedBy || null, item.imageUrl, item.latitude, item.longitude, item.accuracy || null, item.address || null, item.capturedAt, item.cameraSource || null, JSON.stringify(item.metadata || {})]
+        );
+      } catch (err: any) {
+        console.warn('Postgres complaint_media insert warning:', err?.message);
+      }
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        await supabase.from('complaint_media').insert({
+          id: item.id,
+          complaint_id: item.complaintId || 'standalone',
+          uploaded_by: item.uploadedBy,
+          image_url: item.imageUrl,
+          latitude: item.latitude,
+          longitude: item.longitude,
+          accuracy: item.accuracy,
+          address: item.address,
+          captured_at: item.capturedAt,
+          camera_source: item.cameraSource,
+          metadata: item.metadata,
+        });
+      } catch {}
+    }
+
+    memoryGeoMedia.unshift(item);
+    return item;
+  }
+
+  static async getComplaintGeoMedia(complaintId: string): Promise<GeoCameraMedia[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(`SELECT * FROM complaint_media WHERE complaint_id = $1 ORDER BY captured_at DESC`, [complaintId]);
+        if (res.rows.length > 0) {
+          return res.rows.map((r) => ({
+            id: r.id,
+            complaintId: r.complaint_id,
+            imageUrl: r.image_url,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            accuracy: r.accuracy ? Number(r.accuracy) : undefined,
+            address: r.address || undefined,
+            capturedAt: r.captured_at ? new Date(r.captured_at).toISOString() : new Date().toISOString(),
+            cameraSource: r.camera_source || undefined,
+            uploadedBy: r.uploaded_by || undefined,
+            metadata: typeof r.metadata === 'string' ? JSON.parse(r.metadata) : (r.metadata || {}),
+          }));
+        }
+      } catch {}
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data, error } = await supabase.from('complaint_media').select('*').eq('complaint_id', complaintId).order('captured_at', { ascending: false });
+        if (!error && data && data.length > 0) {
+          return data.map((r: any) => ({
+            id: r.id,
+            complaintId: r.complaint_id,
+            imageUrl: r.image_url,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            accuracy: r.accuracy ? Number(r.accuracy) : undefined,
+            address: r.address || undefined,
+            capturedAt: r.captured_at ? new Date(r.captured_at).toISOString() : new Date().toISOString(),
+            cameraSource: r.camera_source || undefined,
+            uploadedBy: r.uploaded_by || undefined,
+            metadata: r.metadata || {},
+          }));
+        }
+      } catch {}
+    }
+
+    return memoryGeoMedia.filter((m) => m.complaintId === complaintId);
+  }
+
+  static async getAllGeoMedia(limit = 100): Promise<GeoCameraMedia[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(`SELECT * FROM complaint_media ORDER BY captured_at DESC LIMIT $1`, [limit]);
+        if (res.rows.length > 0) {
+          return res.rows.map((r) => ({
+            id: r.id,
+            complaintId: r.complaint_id,
+            imageUrl: r.image_url,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            accuracy: r.accuracy ? Number(r.accuracy) : undefined,
+            address: r.address || undefined,
+            capturedAt: r.captured_at ? new Date(r.captured_at).toISOString() : new Date().toISOString(),
+            cameraSource: r.camera_source || undefined,
+            uploadedBy: r.uploaded_by || undefined,
+            metadata: typeof r.metadata === 'string' ? JSON.parse(r.metadata) : (r.metadata || {}),
+          }));
+        }
+      } catch {}
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data, error } = await supabase.from('complaint_media').select('*').order('captured_at', { ascending: false }).limit(limit);
+        if (!error && data && data.length > 0) {
+          return data.map((r: any) => ({
+            id: r.id,
+            complaintId: r.complaint_id,
+            imageUrl: r.image_url,
+            latitude: Number(r.latitude),
+            longitude: Number(r.longitude),
+            accuracy: r.accuracy ? Number(r.accuracy) : undefined,
+            address: r.address || undefined,
+            capturedAt: r.captured_at ? new Date(r.captured_at).toISOString() : new Date().toISOString(),
+            cameraSource: r.camera_source || undefined,
+            uploadedBy: r.uploaded_by || undefined,
+            metadata: r.metadata || {},
+          }));
+        }
+      } catch {}
+    }
+
+    if (memoryGeoMedia.length > 0) return memoryGeoMedia.slice(0, limit);
+
+    const challenges = await this.getChallenges();
+    const derived: GeoCameraMedia[] = [];
+    for (const c of challenges) {
+      if ((c.coordinates?.lat || c.latitude) && c.evidencePhotos && c.evidencePhotos.length > 0) {
+        derived.push({
+          id: `media-${c.id}`,
+          complaintId: c.id,
+          imageUrl: c.evidencePhotos[0],
+          latitude: c.coordinates?.lat || c.latitude || 23.3441,
+          longitude: c.coordinates?.lng || c.longitude || 85.3096,
+          accuracy: 5.0,
+          address: c.location || `${c.village || 'Ranchi'}, ${c.district || 'Jharkhand'}`,
+          capturedAt: c.reportedAt ? new Date(c.reportedAt).toISOString() : new Date().toISOString(),
+          cameraSource: 'CiviNova Geo Camera',
+          uploadedBy: c.reportedBy || 'Citizen Reporter',
+        });
+      }
+    }
+    return derived.slice(0, limit);
+  }
+
+  // ==========================================
+  // GEO-JURISDICTION EMPLOYEE MATCHING & ASSIGNMENT
+  // ==========================================
+  static async findEligibleEmployees(
+    departmentId: string,
+    locationStr = '',
+    zoneId = '',
+    areaId = '',
+    coordinates?: { lat: number; lng: number }
+  ): Promise<AuthUser[]> {
+    this.checkConnected();
+    const allUsers = await this.getAllUsersForAdmin();
+    const targetDeptKey = normalizeDepartmentKey(departmentId);
+
+    const eligible = allUsers.filter((u) => {
+      // Must be government employee role, approved, and active
+      if (u.role !== 'government_employee' && u.role !== 'government') return false;
+      if (u.approvalStatus !== 'APPROVED') return false;
+      if (u.accountStatus && u.accountStatus !== 'active') return false;
+
+      // Department matching
+      const userDeptKey = normalizeDepartmentKey(u.departmentId || u.department || '');
+      if (userDeptKey !== targetDeptKey) return false;
+
+      // Jurisdiction matching
+      const { matches } = matchJurisdiction(u, locationStr, zoneId, areaId, coordinates);
+      return matches;
+    });
+
+    const targetCoords = coordinates || resolveCoordinates(areaId) || resolveCoordinates(locationStr);
+
+    // Rank candidate employees by matching score DESC, then lowest workload ASC, then closest distance ASC
+    eligible.sort((a, b) => {
+      const scoreA = matchJurisdiction(a, locationStr, zoneId, areaId, targetCoords || undefined).score;
+      const scoreB = matchJurisdiction(b, locationStr, zoneId, areaId, targetCoords || undefined).score;
+      if (scoreA !== scoreB) return scoreB - scoreA;
+
+      const workloadA = a.activeComplaintWorkload || a.pendingComplaints || 0;
+      const workloadB = b.activeComplaintWorkload || b.pendingComplaints || 0;
+      if (workloadA !== workloadB) return workloadA - workloadB;
+
+      // Distance Tie-Breaker: Prefer geographically closer officer if coordinates are available
+      if (targetCoords) {
+        const getOfficerMinDistance = (u: AuthUser): number => {
+          const uAreas = Array.isArray(u.jurisdiction) && u.jurisdiction.length > 0
+            ? u.jurisdiction
+            : (u.areaId ? [u.areaId] : (u.district ? [u.district] : []));
+          let minDist = 99999999;
+          for (const aName of uAreas) {
+            const aCoord = resolveCoordinates(aName);
+            if (aCoord) {
+              const d = haversineDistanceMeters(targetCoords.lat, targetCoords.lng, aCoord.lat, aCoord.lng);
+              if (d < minDist) minDist = d;
+            }
+          }
+          return minDist;
+        };
+
+        const distA = getOfficerMinDistance(a);
+        const distB = getOfficerMinDistance(b);
+        if (distA !== distB) return distA - distB;
+      }
+
+      return 0;
+    });
+
+    return eligible;
+  }
+
+  static async assignComplaintToOfficer(complaint: Problem): Promise<{
+    assignedEmployeeId?: string;
+    assignedEmployeeName?: string;
+    assignmentStatus: 'ASSIGNED' | 'PENDING_ASSIGNMENT';
+    assignmentReason: string;
+  }> {
+    const dept = complaint.departmentId || complaint.assignedDepartment || complaint.authorityDepartment || complaint.category || '';
+    const loc = complaint.location || complaint.address || `${complaint.village || ''}, ${complaint.district || ''}`;
+    const zone = complaint.zoneId || '';
+    const area = complaint.areaId || complaint.village || '';
+    const coords = complaint.coordinates || resolveCoordinates(area) || resolveCoordinates(loc);
+
+    const eligible = await this.findEligibleEmployees(dept, loc, zone, area, coords || undefined);
+
+    if (eligible.length === 0) {
+      return {
+        assignedEmployeeId: undefined,
+        assignedEmployeeName: undefined,
+        assignmentStatus: 'PENDING_ASSIGNMENT',
+        assignmentReason: `No approved ${normalizeDepartmentKey(dept)} officer found covering "${area || loc}". Routed safely to Department Queue.`,
+      };
+    }
+
+    // Select top matching officer with lowest active workload and closest distance
+    const bestOfficer = eligible[0];
+
+    // Increment officer workload in database
+    await this.incrementOfficerWorkload(bestOfficer.id);
+
+    return {
+      assignedEmployeeId: bestOfficer.id,
+      assignedEmployeeName: bestOfficer.fullName || bestOfficer.name,
+      assignmentStatus: 'ASSIGNED',
+      assignmentReason: `Auto-assigned to jurisdiction officer ${bestOfficer.fullName || bestOfficer.name} (${bestOfficer.designation || 'Field Officer'}). Active Workload: ${bestOfficer.activeComplaintWorkload || 0}.`,
+    };
+  }
+
+  static async incrementOfficerWorkload(officerId: string): Promise<void> {
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        await pgPool.query(
+          `UPDATE users SET
+             active_complaint_workload = COALESCE(active_complaint_workload, 0) + 1,
+             total_assigned_complaints = COALESCE(total_assigned_complaints, 0) + 1
+           WHERE id = $1`,
+          [officerId]
+        );
+      } catch {}
+    } else if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data } = await supabase.from('users').select('active_complaint_workload, total_assigned_complaints').eq('id', officerId).single();
+        if (data) {
+          await supabase
+            .from('users')
+            .update({
+              active_complaint_workload: (data.active_complaint_workload || 0) + 1,
+              total_assigned_complaints: (data.total_assigned_complaints || 0) + 1,
+            })
+            .eq('id', officerId);
+        }
+      } catch {}
+    }
+  }
+
+  static async decrementOfficerWorkload(officerId: string): Promise<void> {
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        await pgPool.query(
+          `UPDATE users SET
+             active_complaint_workload = GREATEST(0, COALESCE(active_complaint_workload, 1) - 1),
+             resolved_complaints = COALESCE(resolved_complaints, 0) + 1
+           WHERE id = $1`,
+          [officerId]
+        );
+      } catch {}
+    } else if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data } = await supabase.from('users').select('active_complaint_workload, resolved_complaints').eq('id', officerId).single();
+        if (data) {
+          await supabase
+            .from('users')
+            .update({
+              active_complaint_workload: Math.max(0, (data.active_complaint_workload || 1) - 1),
+              resolved_complaints: (data.resolved_complaints || 0) + 1,
+            })
+            .eq('id', officerId);
+        }
+      } catch {}
+    }
+  }
+
+  // ==========================================
+  // RECURRING PROBLEM DETECTION & COLLABORATION
+  // ==========================================
+
+  static async detectRecurringProblems(
+    departmentId: string,
+    areaId?: string,
+    location?: string,
+    coordinates?: { lat: number; lng: number },
+    withinDays = 60
+  ): Promise<{
+    isRecurring: boolean;
+    count: number;
+    reason?: string;
+  }> {
+    const all = await this.getChallenges();
+    const deptKey = normalizeDepartmentKey(departmentId);
+    const cutoffTime = Date.now() - withinDays * 24 * 3600 * 1000;
+    const normArea = (areaId || location || '').toLowerCase().trim();
+
+    let matchingCount = 0;
+    for (const c of all) {
+      if (c.withdrawn) continue;
+      const cTime = c.reportedAt ? new Date(c.reportedAt).getTime() : (c.createdTimestamp ? new Date(c.createdTimestamp).getTime() : 0);
+      if (cTime && cTime < cutoffTime) continue;
+
+      const cDept = normalizeDepartmentKey(c.departmentId || c.assignedDepartment || c.category || '');
+      if (cDept !== deptKey) continue;
+
+      // Check area string match
+      const cArea = (c.areaId || c.village || c.location || '').toLowerCase().trim();
+      const areaMatches = normArea && cArea && (normArea === cArea || normArea.includes(cArea) || cArea.includes(normArea));
+
+      // Check coordinate distance match <= 1500m
+      let coordMatches = false;
+      if (coordinates?.lat && coordinates?.lng && c.coordinates?.lat && c.coordinates?.lng) {
+        const dist = haversineDistanceMeters(coordinates.lat, coordinates.lng, c.coordinates.lat, c.coordinates.lng);
+        if (dist <= 1500) coordMatches = true;
+      }
+
+      if (areaMatches || coordMatches) {
+        matchingCount++;
+      }
+    }
+
+    const isRecurring = matchingCount >= 3;
+    return {
+      isRecurring,
+      count: matchingCount,
+      reason: isRecurring
+        ? `Recurring infrastructure bottleneck detected in ${areaId || location || 'this area'} (${matchingCount} reports within ${withinDays} days). Recommended for University R&D and Expert Lab collaboration.`
+        : undefined,
+    };
+  }
+
+  // ==========================================
+  // RESOLUTION PROOF & CITIZEN VERIFICATION
+  // ==========================================
+
+  static async submitComplaintResolution(
+    complaintId: string,
+    payload: {
+      photoUrl?: string;
+      resolutionPhotos?: string[];
+      notes: string;
+      location?: string;
+      coordinates?: { lat: number; lng: number };
+      timestamp?: string;
+    },
+    officer: AuthUser
+  ): Promise<Problem | null> {
+    const challenge = await this.getChallengeById(complaintId);
+    if (!challenge) return null;
+
+    const nowIso = new Date().toISOString();
+    const photos = payload.resolutionPhotos && payload.resolutionPhotos.length > 0
+      ? payload.resolutionPhotos
+      : (payload.photoUrl ? [payload.photoUrl] : []);
+
+    challenge.resolutionPhotos = [
+      ...(challenge.resolutionPhotos || []),
+      ...photos.map((p) => typeof p === 'string' ? { url: p, uploadedBy: officer.name, uploadedAt: nowIso, notes: payload.notes } : p),
+    ];
+    challenge.resolutionNotes = payload.notes || 'Resolution completed by department officer.';
+    challenge.resolutionLocation = payload.location || challenge.location;
+    challenge.resolutionCoordinates = payload.coordinates || challenge.coordinates;
+    challenge.resolutionTimestamp = payload.timestamp || nowIso;
+    challenge.resolutionSubmittedAt = nowIso;
+    challenge.resolutionSubmittedBy = `${officer.fullName || officer.name} (${officer.designation || officer.department || 'Field Officer'})`;
+    challenge.status = 'Resolution Submitted' as any;
+    challenge.authorityStatus = 'Resolution Submitted' as any;
+    challenge.slaStatus = calculateSlaStatus(challenge.slaDeadline, 'Resolution Submitted', nowIso);
+
+    challenge.timelineUpdates = challenge.timelineUpdates || [];
+    challenge.timelineUpdates.push({
+      stage: 'Resolution Submitted',
+      date: nowIso.split('T')[0],
+      actor: officer.name,
+      notes: `Resolution work completed with after-repair evidence uploaded. Notes: ${payload.notes}. Awaiting citizen verification.`,
+    });
+
+    await this.updateChallenge(challenge);
+
+    // Decrement officer active complaint workload
+    if (officer.id) {
+      await this.decrementOfficerWorkload(officer.id);
+    }
+
+    await this.createAuditLog({
+      userId: officer.id,
+      userName: officer.fullName || officer.name,
+      userRole: officer.role,
+      action: 'RESOLUTION_SUBMITTED',
+      targetType: 'challenge',
+      targetId: complaintId,
+      details: {
+        complaintId,
+        department: challenge.departmentId || challenge.assignedDepartment,
+        resolutionPhotosCount: photos.length,
+        notes: payload.notes,
+        coordinates: payload.coordinates,
+      },
+      ipAddress: '127.0.0.1',
+    });
+
+    return challenge;
+  }
+
+  static async verifyComplaintResolution(
+    complaintId: string,
+    action: 'CONFIRM' | 'REOPEN',
+    feedback: string,
+    citizen: AuthUser
+  ): Promise<{ challenge: Problem; reopened: boolean }> {
+    const challenge = await this.getChallengeById(complaintId);
+    if (!challenge) throw new Error('Complaint not found');
+
+    const nowIso = new Date().toISOString();
+    challenge.timelineUpdates = challenge.timelineUpdates || [];
+
+    if (action === 'CONFIRM') {
+      challenge.status = 'Impact Measured';
+      challenge.authorityStatus = 'Verified';
+      challenge.lifecycleStage = 'Impact Measured';
+      challenge.citizenVerifiedAt = nowIso;
+      challenge.slaStatus = 'COMPLETED';
+
+      challenge.timelineUpdates.push({
+        stage: 'Impact Measured',
+        date: nowIso.split('T')[0],
+        actor: citizen.name || 'Citizen Reporter',
+        notes: `Citizen verified problem resolution: ${feedback || 'Confirmed fully resolved on ground.'}`,
+      });
+
+      await this.updateChallenge(challenge);
+
+      await this.createAuditLog({
+        userId: citizen.id,
+        userName: citizen.name,
+        userRole: citizen.role,
+        action: 'CITIZEN_RESOLUTION_CONFIRMED',
+        targetType: 'challenge',
+        targetId: complaintId,
+        details: { complaintId, feedback },
+        ipAddress: '127.0.0.1',
+      });
+
+      return { challenge, reopened: false };
+    } else {
+      // Reopen with abuse guard
+      const currentReopens = challenge.reopenCount || 0;
+      if (currentReopens >= 3) {
+        throw new Error('Maximum of 3 resolution reopen requests reached for this complaint. Please escalate to Administrative Supervisor.');
+      }
+
+      challenge.reopenCount = currentReopens + 1;
+      challenge.status = 'Reopened' as any;
+      challenge.authorityStatus = 'Work In Progress';
+      challenge.assignmentStatus = 'ASSIGNED';
+
+      // If reopened multiple times, automatically escalate to supervisor
+      if (challenge.reopenCount >= 2) {
+        challenge.isEscalated = true;
+        challenge.escalationLevel = (challenge.escalationLevel || 0) + 1;
+        challenge.escalatedAt = nowIso;
+        challenge.escalatedBy = 'System Escalation Engine (Repeated Reopen)';
+        challenge.escalationReason = `Complaint reopened ${challenge.reopenCount} times by citizen reporter: "${feedback}". Escalated to Department Supervisor for urgent inspection.`;
+      }
+
+      challenge.timelineUpdates.push({
+        stage: 'Reopened',
+        date: nowIso.split('T')[0],
+        actor: citizen.name || 'Citizen Reporter',
+        notes: `Citizen reported issue still persists (Reopen #${challenge.reopenCount}): ${feedback || 'Work incomplete.'}`,
+      });
+
+      await this.updateChallenge(challenge);
+
+      // Increment officer workload back
+      if (challenge.assignedEmployeeId) {
+        await this.incrementOfficerWorkload(challenge.assignedEmployeeId);
+      }
+
+      await this.createAuditLog({
+        userId: citizen.id,
+        userName: citizen.name,
+        userRole: citizen.role,
+        action: 'COMPLAINT_REOPENED',
+        targetType: 'challenge',
+        targetId: complaintId,
+        details: { complaintId, reopenCount: challenge.reopenCount, feedback, isEscalated: challenge.isEscalated },
+        ipAddress: '127.0.0.1',
+      });
+
+      return { challenge, reopened: true };
+    }
+  }
+
+  static async escalateComplaint(
+    complaintId: string,
+    reason: string,
+    actor: AuthUser
+  ): Promise<Problem | null> {
+    const challenge = await this.getChallengeById(complaintId);
+    if (!challenge) return null;
+
+    const nowIso = new Date().toISOString();
+    challenge.isEscalated = true;
+    challenge.escalationLevel = (challenge.escalationLevel || 0) + 1;
+    challenge.escalatedAt = nowIso;
+    challenge.escalatedBy = `${actor.fullName || actor.name} (${actor.role})`;
+    challenge.escalationReason = reason;
+    challenge.status = 'Escalated' as any;
+
+    challenge.escalationHistory = challenge.escalationHistory || [];
+    challenge.escalationHistory.push({
+      id: `esc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      fromLevel: challenge.currentAuthorityLevel || 'local',
+      toLevel: (challenge.escalationLevel >= 2 ? 'district' : 'subdivision') as any,
+      fromAuthority: challenge.assignedAuthority || 'Field Authority',
+      toAuthority: 'Department Supervisor & Administration',
+      reason,
+      escalatedAt: nowIso,
+      actor: actor.name,
+    });
+
+    challenge.timelineUpdates = challenge.timelineUpdates || [];
+    challenge.timelineUpdates.push({
+      stage: 'Escalated',
+      date: nowIso.split('T')[0],
+      actor: actor.name,
+      notes: `Complaint escalated to supervisor: ${reason}`,
+    });
+
+    await this.updateChallenge(challenge);
+
+    await this.createAuditLog({
+      userId: actor.id,
+      userName: actor.fullName || actor.name,
+      userRole: actor.role,
+      action: 'COMPLAINT_ESCALATED',
+      targetType: 'challenge',
+      targetId: complaintId,
+      details: { complaintId, reason, escalationLevel: challenge.escalationLevel },
+      ipAddress: '127.0.0.1',
+    });
+
+    return challenge;
+  }
+
+  // ==========================================
+  // MULTI-DEPARTMENT COMPLAINT TASKS
+  // ==========================================
+
+  static async createComplaintTasks(
+    complaintId: string,
+    tasks: Partial<ComplaintTask>[],
+    locationStr = '',
+    zoneId = '',
+    areaId = ''
+  ): Promise<ComplaintTask[]> {
+    this.checkConnected();
+    const createdTasks: ComplaintTask[] = [];
+
+    for (let i = 0; i < tasks.length; i++) {
+      const t = tasks[i];
+      const taskId = t.id || `task-${complaintId}-${i + 1}-${Math.random().toString(36).slice(2, 6)}`;
+      const deptId = t.departmentId || 'MUNICIPAL';
+      const deptName = t.departmentName || deptId;
+
+      // Run area-based assignment for this sub-task
+      const eligible = await this.findEligibleEmployees(deptId, locationStr, zoneId, areaId);
+      let assignedEmpId: string | undefined = undefined;
+      let assignedEmpName: string | undefined = undefined;
+      let status: any = 'PENDING_ASSIGNMENT';
+
+      if (eligible.length > 0) {
+        const best = eligible[0];
+        assignedEmpId = best.id;
+        assignedEmpName = best.fullName || best.name;
+        status = 'ASSIGNED';
+      }
+
+      const newTask: ComplaintTask = {
+        id: taskId,
+        complaintId,
+        departmentId: deptId,
+        departmentName: deptName,
+        category: t.category,
+        subcategory: t.subcategory,
+        title: t.title || 'Department Sub-Task',
+        description: t.description || '',
+        priority: (t.priority || 'High') as Priority,
+        status,
+        assignedEmployeeId: assignedEmpId,
+        assignedEmployeeName: assignedEmpName,
+        assignedAt: assignedEmpId ? new Date().toISOString() : undefined,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+
+      if (activeMode === DbMode.POSTGRES && pgPool) {
+        try {
+          await pgPool.query(
+            `INSERT INTO complaint_tasks (
+               id, complaint_id, department_id, department_name, category, subcategory,
+               title, description, priority, status, assigned_employee_id, assigned_employee_name,
+               assigned_at, created_at, updated_at
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW(), NOW())
+             ON CONFLICT (id) DO UPDATE SET
+               status = EXCLUDED.status,
+               updated_at = NOW()`,
+            [
+              newTask.id,
+              newTask.complaintId,
+              newTask.departmentId,
+              newTask.departmentName,
+              newTask.category || null,
+              newTask.subcategory || null,
+              newTask.title,
+              newTask.description || null,
+              newTask.priority,
+              newTask.status,
+              newTask.assignedEmployeeId || null,
+              newTask.assignedEmployeeName || null,
+              newTask.assignedAt ? new Date(newTask.assignedAt) : null,
+            ]
+          );
+        } catch (err) {
+          console.error('[Database] Failed to insert complaint_task into postgres:', err);
+        }
+      }
+
+      memoryComplaintTasks.push(newTask);
+      createdTasks.push(newTask);
+    }
+
+    return createdTasks;
+  }
+
+  static async getComplaintTasks(complaintId: string): Promise<ComplaintTask[]> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(
+          `SELECT * FROM complaint_tasks WHERE complaint_id = $1 ORDER BY created_at ASC`,
+          [complaintId]
+        );
+        if (res.rows.length > 0) {
+          return res.rows.map((r) => ({
+            id: r.id,
+            complaintId: r.complaint_id,
+            departmentId: r.department_id,
+            departmentName: r.department_name,
+            category: r.category || undefined,
+            subcategory: r.subcategory || undefined,
+            title: r.title,
+            description: r.description || undefined,
+            priority: r.priority || 'High',
+            status: r.status || 'PENDING_ASSIGNMENT',
+            assignedEmployeeId: r.assigned_employee_id || undefined,
+            assignedEmployeeName: r.assigned_employee_name || undefined,
+            assignedAt: r.assigned_at ? new Date(r.assigned_at).toISOString() : undefined,
+            resolutionNotes: r.resolution_notes || undefined,
+            createdAt: r.created_at ? new Date(r.created_at).toISOString() : new Date().toISOString(),
+            updatedAt: r.updated_at ? new Date(r.updated_at).toISOString() : new Date().toISOString(),
+          }));
+        }
+      } catch {}
+    }
+
+    return memoryComplaintTasks.filter((t) => t.complaintId === complaintId);
+  }
+
+  static async updateComplaintTaskStatus(
+    taskId: string,
+    status: string,
+    notes?: string,
+    officer?: { id?: string; name?: string }
+  ): Promise<ComplaintTask | null> {
+    this.checkConnected();
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(
+          `UPDATE complaint_tasks SET
+             status = $1,
+             resolution_notes = COALESCE($2, resolution_notes),
+             assigned_employee_id = COALESCE($3, assigned_employee_id),
+             assigned_employee_name = COALESCE($4, assigned_employee_name),
+             updated_at = NOW()
+           WHERE id = $5
+           RETURNING *`,
+          [status, notes || null, officer?.id || null, officer?.name || null, taskId]
+        );
+        if (res.rows.length > 0) {
+          const r = res.rows[0];
+          return {
+            id: r.id,
+            complaintId: r.complaint_id,
+            departmentId: r.department_id,
+            departmentName: r.department_name,
+            category: r.category,
+            subcategory: r.subcategory,
+            title: r.title,
+            description: r.description,
+            priority: r.priority,
+            status: r.status,
+            assignedEmployeeId: r.assigned_employee_id,
+            assignedEmployeeName: r.assigned_employee_name,
+            assignedAt: r.assigned_at ? new Date(r.assigned_at).toISOString() : undefined,
+            resolutionNotes: r.resolution_notes,
+            createdAt: new Date(r.created_at).toISOString(),
+            updatedAt: new Date(r.updated_at).toISOString(),
+          };
+        }
+      } catch {}
+    }
+
+    const idx = memoryComplaintTasks.findIndex((t) => t.id === taskId);
+    if (idx !== -1) {
+      memoryComplaintTasks[idx].status = status as any;
+      if (notes) memoryComplaintTasks[idx].resolutionNotes = notes;
+      if (officer?.id) memoryComplaintTasks[idx].assignedEmployeeId = officer.id;
+      if (officer?.name) memoryComplaintTasks[idx].assignedEmployeeName = officer.name;
+      memoryComplaintTasks[idx].updatedAt = new Date().toISOString();
+      return memoryComplaintTasks[idx];
+    }
+    return null;
+  }
+
+  static async updateUserJurisdiction(
+    userId: string,
+    data: {
+      departmentId?: string;
+      department?: string;
+      zoneId?: string;
+      areaId?: string;
+      jurisdiction?: string[];
+    }
+  ): Promise<AuthUser | null> {
+    this.checkConnected();
+    const jurisdictionJson = JSON.stringify(data.jurisdiction || []);
+
+    if (activeMode === DbMode.POSTGRES && pgPool) {
+      try {
+        const res = await pgPool.query(
+          `UPDATE users SET
+             department_id = COALESCE($1, department_id),
+             department = COALESCE($2, department),
+             zone_id = COALESCE($3, zone_id),
+             area_id = COALESCE($4, area_id),
+             jurisdiction = $5::jsonb
+           WHERE id = $6
+           RETURNING *`,
+          [
+            data.departmentId || null,
+            data.department || null,
+            data.zoneId || null,
+            data.areaId || null,
+            jurisdictionJson,
+            userId,
+          ]
+        );
+        if (res.rows.length > 0) {
+          return mapUserRow(res.rows[0]);
+        }
+      } catch (err) {
+        console.error('[Database] Failed to update user jurisdiction in postgres:', err);
+      }
+    }
+
+    if (activeMode === DbMode.SUPABASE && supabase) {
+      try {
+        const { data: updated, error } = await supabase
+          .from('users')
+          .update({
+            department_id: data.departmentId,
+            department: data.department,
+            zone_id: data.zoneId,
+            area_id: data.areaId,
+            jurisdiction: data.jurisdiction,
+          })
+          .eq('id', userId)
+          .select()
+          .single();
+        if (!error && updated) {
+          return mapUserRow(updated);
+        }
+      } catch {}
+    }
+
+    return null;
+  }
+
+  // ==========================================
+  // DEPARTMENT-SPECIFIC & JURISDICTION ISOLATED COMPLAINTS
+  // ==========================================
+  static async getDepartmentComplaints(
+    departmentNameOrId: string,
+    filters?: any,
+    officerProfile?: AuthUser
+  ): Promise<Problem[]> {
+    const all = await this.getChallenges();
+    const targetDeptKey = normalizeDepartmentKey(departmentNameOrId || '');
+
+    return all.filter((c) => {
+      if (c.withdrawn) return false;
+
+      // 1. Department match
+      const assignedDept = c.departmentId || c.assignedDepartment || c.authorityDepartment || c.category || '';
+      const cDeptKey = normalizeDepartmentKey(assignedDept);
+      if (cDeptKey !== targetDeptKey) return false;
+
+      // 2. Strict Jurisdiction Filtering (if officer profile is provided and not admin)
+      if (officerProfile && officerProfile.role === 'government_employee') {
+        if (filters?.scope === 'department_queue') {
+          // In department queue: complaints awaiting assignment in this department
+          const isUnassigned = !c.assignedEmployeeId || c.assignmentStatus === 'PENDING_ASSIGNMENT' || (c.status as string) === 'Pending Assignment';
+          if (!isUnassigned) return false;
+          // If both have zoneId, ensure zone match
+          if (officerProfile.zoneId && c.zoneId && officerProfile.zoneId.toLowerCase() !== c.zoneId.toLowerCase()) {
+            return false;
+          }
+        } else {
+          const isDirectlyAssigned = c.assignedEmployeeId === officerProfile.id;
+          const loc = c.location || c.address || `${c.village || ''}, ${c.district || ''}`;
+          const { matches } = matchJurisdiction(officerProfile, loc, c.zoneId, c.areaId);
+          const isDeptQueueInJurisdiction = (!c.assignedEmployeeId || c.assignmentStatus === 'PENDING_ASSIGNMENT') && matches;
+
+          // Officer can only see: their assigned complaints OR complaints in their authorized jurisdiction
+          if (!isDirectlyAssigned && !matches && !isDeptQueueInJurisdiction) {
+            return false;
+          }
+        }
+      }
+
+      // 3. User filters
+      if (filters?.status && filters.status !== 'All') {
+        const cStatus = c.assignmentStatus || c.authorityStatus || c.status;
+        if (cStatus.toLowerCase() !== filters.status.toLowerCase()) return false;
+      }
+      if (filters?.priority && filters.priority !== 'All') {
+        if ((c.priority || c.severity || 'Medium').toLowerCase() !== filters.priority.toLowerCase()) return false;
+      }
+      if (filters?.district && filters.district !== 'All') {
+        if ((c.assignedDistrict || c.district || '').toLowerCase() !== filters.district.toLowerCase()) return false;
+      }
+      if (filters?.area && filters.area !== 'All') {
+        const areaStr = (c.areaId || c.village || '').toLowerCase();
+        if (!areaStr.includes(filters.area.toLowerCase())) return false;
+      }
+      return true;
+    });
+  }
+
+  static async reassignComplaint(
+    complaintId: string,
+    newDepartment: string,
+    assignedEmployee?: { id?: string; name?: string },
+    adminName = 'Super Administrator'
+  ): Promise<Problem | null> {
+    const challenge = await this.getChallengeById(complaintId);
+    if (!challenge) return null;
+
+    const prevDept = challenge.assignedDepartment || challenge.authorityDepartment || 'Unassigned';
+    challenge.assignedDepartment = newDepartment;
+    challenge.authorityDepartment = newDepartment;
+    if (assignedEmployee) {
+      challenge.assignedEmployeeId = assignedEmployee.id;
+      challenge.assignedEmployeeName = assignedEmployee.name;
+    }
+
+    const updateNote = `Reassigned from ${prevDept} to ${newDepartment} by ${adminName}.${assignedEmployee?.name ? ` Assigned Officer: ${assignedEmployee.name}.` : ''}`;
+    challenge.timelineUpdates = challenge.timelineUpdates || [];
+    challenge.timelineUpdates.push({
+      stage: challenge.status,
+      date: new Date().toISOString().split('T')[0],
+      actor: adminName,
+      notes: updateNote,
+    });
+
+    const updated = await this.saveUpdatedRecord(challenge);
+
+    await this.createAuditLog({
+      userId: 'admin',
+      userName: adminName,
+      userRole: 'admin',
+      action: 'COMPLAINT_REASSIGNED',
+      targetType: 'complaint',
+      targetId: complaintId,
+      details: { fromDepartment: prevDept, toDepartment: newDepartment, assignedEmployee },
+    }).catch(() => {});
+
+    return updated;
+  }
+
+  static async updateChallenge(challenge: Problem): Promise<Problem> {
+    return await this.saveUpdatedRecord(challenge);
+  }
+
+  // ==========================================
+  // ADMIN DASHBOARD SUMMARY STATS
+  // ==========================================
+  static async getAdminStats(): Promise<{
+    totalCitizens: number;
+    totalGovernmentEmployees: number;
+    pendingGovernmentApprovals: number;
+    totalScientists: number;
+    pendingScientistApprovals: number;
+    totalComplaints: number;
+    pendingComplaints: number;
+    assignedComplaints?: number;
+    pendingAssignmentComplaints?: number;
+    inProgressComplaints: number;
+    resolvedComplaints: number;
+    escalatedComplaints?: number;
+    slaBreachedComplaints?: number;
+    criticalComplaints: number;
+    departmentsCount: number;
+    departmentWorkload: { department: string; count: number }[];
+    statusDistribution: { status: string; count: number }[];
+  }> {
+    const allUsers = await this.getAllUsersForAdmin();
+    const allComplaints = (await this.getChallenges()).filter((c) => !c.withdrawn);
+    const departments = await this.getDepartments();
+
+    const citizens = allUsers.filter((u) => u.role === 'citizen');
+    const govEmployees = allUsers.filter((u) => u.role === 'government' || u.role === 'government_employee');
+    const pendingGov = govEmployees.filter((u) => u.approvalStatus === 'PENDING_APPROVAL');
+    const scientists = allUsers.filter((u) => u.role === 'scientist');
+    const pendingSci = scientists.filter((u) => u.approvalStatus === 'PENDING_APPROVAL');
+
+    const pendingComp = allComplaints.filter((c) => {
+      const s = (c.authorityStatus || c.status || '').toLowerCase();
+      return s === 'assigned' || s === 'submitted' || s === 'reported';
+    });
+
+    const inProgressComp = allComplaints.filter((c) => {
+      const s = (c.authorityStatus || c.status || '').toLowerCase();
+      return s === 'work in progress' || s === 'acknowledged' || s === 'ai matched';
+    });
+
+    const resolvedComp = allComplaints.filter((c) => {
+      const s = (c.authorityStatus || c.status || '').toLowerCase();
+      return s === 'resolved' || s === 'verified';
+    });
+
+    const criticalComp = allComplaints.filter((c) => {
+      const p = (c.priority || c.severity || '').toLowerCase();
+      return p === 'critical';
+    });
+
+    const assignedComp = allComplaints.filter((c) => {
+      return c.assignmentStatus === 'ASSIGNED' || (c.status as string) === 'Assigned' || Boolean(c.assignedEmployeeId);
+    });
+
+    const pendingAssignmentComp = allComplaints.filter((c) => {
+      return c.assignmentStatus === 'PENDING_ASSIGNMENT' || !c.assignedEmployeeId;
+    });
+
+    const escalatedComp = allComplaints.filter((c) => {
+      return c.isEscalated || (c.status as string) === 'Escalated';
+    });
+
+    const slaBreachedComp = allComplaints.filter((c) => {
+      return calculateSlaStatus(c.slaDeadline, c.status) === 'BREACHED';
+    });
+
+    // Workload by department
+    const workloadMap = new Map<string, number>();
+    for (const d of departments) {
+      workloadMap.set(d.name, 0);
+    }
+    for (const c of allComplaints) {
+      const dept = c.assignedDepartment || c.authorityDepartment || 'Municipal Corporation';
+      workloadMap.set(dept, (workloadMap.get(dept) || 0) + 1);
+    }
+    const departmentWorkload = Array.from(workloadMap.entries())
+      .map(([department, count]) => ({ department, count }))
+      .sort((a, b) => b.count - a.count);
+
+    const statusMap = new Map<string, number>();
+    for (const c of allComplaints) {
+      const st = c.authorityStatus || c.status || 'Pending';
+      statusMap.set(st, (statusMap.get(st) || 0) + 1);
+    }
+    const statusDistribution = Array.from(statusMap.entries()).map(([status, count]) => ({ status, count }));
+
+    return {
+      totalCitizens: citizens.length,
+      totalGovernmentEmployees: govEmployees.length,
+      pendingGovernmentApprovals: pendingGov.length,
+      totalScientists: scientists.length,
+      pendingScientistApprovals: pendingSci.length,
+      totalComplaints: allComplaints.length,
+      pendingComplaints: pendingComp.length,
+      assignedComplaints: assignedComp.length,
+      pendingAssignmentComplaints: pendingAssignmentComp.length,
+      inProgressComplaints: inProgressComp.length,
+      resolvedComplaints: resolvedComp.length,
+      escalatedComplaints: escalatedComp.length,
+      slaBreachedComplaints: slaBreachedComp.length,
+      criticalComplaints: criticalComp.length,
+      departmentsCount: departments.length,
+      departmentWorkload,
+      statusDistribution,
+    };
+  }
+
+  static async getAdminComplaints(filters?: {
+    department?: string;
+    status?: string;
+    priority?: string;
+    category?: string;
+    search?: string;
+  }): Promise<Problem[]> {
+    let list = (await this.getChallenges()).filter((c) => !c.withdrawn);
+    if (filters?.department && filters.department !== 'all') {
+      const d = filters.department.toLowerCase();
+      list = list.filter((c) => (c.assignedDepartment || c.authorityDepartment || '').toLowerCase().includes(d));
+    }
+    if (filters?.status && filters.status !== 'all') {
+      const s = filters.status.toLowerCase();
+      list = list.filter((c) => (c.authorityStatus || c.status || '').toLowerCase() === s);
+    }
+    if (filters?.priority && filters.priority !== 'all') {
+      const p = filters.priority.toLowerCase();
+      list = list.filter((c) => (c.priority || c.severity || '').toLowerCase() === p);
+    }
+    if (filters?.category && filters.category !== 'all') {
+      const cat = filters.category.toLowerCase();
+      list = list.filter((c) => (c.category || '').toLowerCase().includes(cat));
+    }
+    if (filters?.search && filters.search.trim()) {
+      const q = filters.search.trim().toLowerCase();
+      list = list.filter((c) =>
+        c.title.toLowerCase().includes(q) ||
+        c.description.toLowerCase().includes(q) ||
+        (c.id && c.id.toLowerCase().includes(q)) ||
+        (c.reportedBy && c.reportedBy.toLowerCase().includes(q)) ||
+        (c.district && c.district.toLowerCase().includes(q))
+      );
+    }
+    return list;
+  }
+
+  static getAdminUsers = (filters?: any) => Database.getAllUsersForAdmin(filters);
+  static toggleUserStatus = (userId: string, _adminId?: string, _adminName?: string) => Database.toggleUserAccountStatus(userId);
+  static saveGeoMedia = (media: any) => Database.saveGeoCameraMedia(media);
 }
+
+// Row mappers for clustering and idea assessments
+function mapClusterRow(row: any): ComplaintCluster {
+  const isExplicitRelated = row.cluster_type === 'related' || (row.is_related_area_cluster === true && row.is_duplicate_cluster !== true);
+  const isDup = !isExplicitRelated && (row.cluster_type === 'duplicate' || Boolean(row.is_duplicate_cluster) || Number(row.ai_similarity_score || 0) >= 88);
+  const clusterType = (row.cluster_type || (isDup ? 'duplicate' : 'related')) as any;
+  const categories = Array.isArray(row.categories)
+    ? row.categories
+    : (typeof row.categories === 'string' ? JSON.parse(row.categories) : [row.category]);
+  const complaintIds = Array.isArray(row.complaint_ids)
+    ? row.complaint_ids
+    : (typeof row.complaint_ids === 'string' ? JSON.parse(row.complaint_ids) : []);
+
+  return {
+    id: row.id,
+    title: row.title,
+    area: row.area,
+    areaName: row.area,
+    district: row.district,
+    category: row.category,
+    categories,
+    department: row.department,
+    centerCoordinates: typeof row.center_coordinates === 'string' ? JSON.parse(row.center_coordinates) : (row.center_coordinates || { lat: 23.3441, lng: 85.3096 }),
+    radiusMeters: Number(row.radius_meters || 500),
+    complaintCount: Number(row.complaint_count || 1),
+    complaintIds,
+    severity: row.severity || 'High',
+    status: (row.status || 'Suggested') as ClusterStatus,
+    aiSimilarityScore: Number(row.ai_similarity_score || 85),
+    aiConfidenceScore: Number(row.ai_similarity_score || 85),
+    aiSummary: row.ai_summary || undefined,
+    suggestedAction: row.suggested_action || undefined,
+    suggestedTeam: row.suggested_team || undefined,
+    assignedTeam: row.assigned_team || undefined,
+    assignedAuthority: row.assigned_authority || undefined,
+    assignedAt: row.assigned_at ? new Date(row.assigned_at).toISOString() : undefined,
+    verifiedBy: row.verified_by || undefined,
+    verifiedAt: row.verified_at ? new Date(row.verified_at).toISOString() : undefined,
+    rejectionReason: row.rejection_reason || undefined,
+    isInnovationChallenge: Boolean(row.is_innovation_challenge),
+    createdAt: row.created_at ? new Date(row.created_at).toISOString() : new Date().toISOString(),
+    updatedAt: row.updated_at ? new Date(row.updated_at).toISOString() : new Date().toISOString(),
+    clusterType,
+    isDuplicateCluster: isDup,
+    isRelatedAreaCluster: !isDup,
+    primaryComplaintId: row.primary_complaint_id || (complaintIds.length > 0 ? complaintIds[0] : undefined),
+    representativeComplaintTitle: row.representative_complaint_title || row.title,
+    operationalExplanation: row.operational_explanation || (
+      isDup
+        ? 'AI identified multiple reports describing essentially the same issue in this locality. Consolidated into a single cluster.'
+        : 'These complaints are geographically close and operationally related, so one coordinated field response may resolve multiple issues.'
+    ),
+  };
+}
+
+function mapAssessmentRow(row: any): IdeaAiAssessment {
+  const infra = Array.isArray(row.required_infrastructure)
+    ? row.required_infrastructure
+    : (typeof row.required_infrastructure === 'string' ? JSON.parse(row.required_infrastructure) : []);
+  const evalDate = row.assessed_at ? new Date(row.assessed_at).toISOString() : new Date().toISOString();
+
+  return {
+    id: row.id,
+    innovationId: row.innovation_id,
+    challengeId: row.challenge_id,
+    authorId: row.author_id,
+    overallPotentialScore: Number(row.overall_potential_score || 0),
+    feasibilityScore: Number(row.feasibility_score || 0),
+    feasibilityReason: row.feasibility_reason || '',
+    scalabilityScore: Number(row.scalability_score || 0),
+    scalabilityReason: row.scalability_reason || '',
+    costEfficiencyScore: Number(row.cost_efficiency_score || 0),
+    costEfficiencyReason: row.cost_efficiency_reason || '',
+    impactScore: Number(row.impact_score || 0),
+    impactReason: row.impact_reason || '',
+    technicalComplexity: (row.technical_complexity || 'Medium') as 'Low' | 'Medium' | 'High',
+    estimatedCost: row.estimated_cost || undefined,
+    estimatedTimeline: row.estimated_timeline || undefined,
+    requiredTechnologies: Array.isArray(row.required_technologies) ? row.required_technologies : (typeof row.required_technologies === 'string' ? JSON.parse(row.required_technologies) : []),
+    requiredInfrastructure: infra,
+    infrastructureRequirements: infra,
+    majorRisks: Array.isArray(row.major_risks) ? row.major_risks : (typeof row.major_risks === 'string' ? JSON.parse(row.major_risks) : []),
+    implementationRequirements: Array.isArray(row.implementation_requirements) ? row.implementation_requirements : (typeof row.implementation_requirements === 'string' ? JSON.parse(row.implementation_requirements) : []),
+    recommendations: Array.isArray(row.recommendations) ? row.recommendations : (typeof row.recommendations === 'string' ? JSON.parse(row.recommendations) : []),
+    aiExplanation: row.ai_explanation || '',
+    modelIdentifier: row.model_identifier || 'Gemini-Flash',
+    assessedAt: evalDate,
+    evaluatedAt: evalDate,
+  };
+}
+
+function mapMatchRow(row: any): IdeaProblemMatch {
+  return {
+    id: row.id,
+    innovationId: row.innovation_id,
+    challengeId: row.challenge_id,
+    matchScore: Number(row.match_score || 0),
+    matchReason: row.match_reason || '',
+    addressedComplaintIds: Array.isArray(row.addressed_complaint_ids) ? row.addressed_complaint_ids : (typeof row.addressed_complaint_ids === 'string' ? JSON.parse(row.addressed_complaint_ids) : []),
+    relevantDepartment: row.relevant_department || undefined,
+    area: row.area || undefined,
+    matchedAt: row.matched_at ? new Date(row.matched_at).toISOString() : new Date().toISOString(),
+  };
+}
+
 
 
 

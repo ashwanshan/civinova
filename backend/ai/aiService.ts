@@ -4,6 +4,7 @@ dotenv.config();
 import { Problem, InnovationSubmission, InnovationAiAnalysis } from '../../frontend/types';
 // Fallback: import masterAiEngine deterministic parser and validator
 import { parseComplaintText, validateProblemCompleteness } from '../../frontend/utils/masterAiEngine';
+import { normalizeDepartmentKey } from '../database/db';
 
 export interface StructuredAiAnalysis {
   title: string;
@@ -40,6 +41,22 @@ export interface StructuredAiAnalysis {
   scientistRdRecommendation?: string;
   confidence: number;
   aiEngineUsed: 'Gemini-LLM' | 'Multilingual-NLP-Heuristic';
+  // Geo-Jurisdiction & Multi-Issue Fields
+  departmentId?: string;
+  departmentName?: string;
+  zoneId?: string;
+  areaId?: string;
+  multiIssue?: boolean;
+  secondaryTasks?: {
+    category: string;
+    subcategory: string;
+    departmentId: string;
+    departmentName: string;
+    priority: 'Critical' | 'High' | 'Medium' | 'Low';
+    title: string;
+    description: string;
+  }[];
+  reason?: string;
   // Validation Flags
   isValid?: boolean;
   isComplete?: boolean;
@@ -105,8 +122,21 @@ Keep proper names (e.g., CiviNova, BIT Mesra, NIT Jamshedpur, IIT ISM Dhanbad, R
 The user selected English. All user-facing generated text ("title", "subcategory", "summary", "rootCauses", "suggestedSolutions", "authorityActionRequired", "authorityExpectedResolution", "suggestedTechnologySolutions", "reason", "scientistRdRecommendation") MUST be generated in clear English.`;
 
         const prompt = `You are the AI understanding and multi-track routing engine for CiviNova (Independent Societal Challenge and Innovation Platform).
-Analyze the citizen's reported societal problem in Hindi, Hinglish, English, or Indian regional languages.
-A citizen-reported problem must be intelligently routed through:
+Analyze the citizen's input in Hindi, Hinglish, English, or Indian regional languages.
+
+CRITICAL CIVIC VALIDATION RULE:
+First, determine whether the input is a genuine public infrastructure, municipal, environmental, agricultural, health, educational, or community problem (isValidCivicProblem: true).
+Examples of VALID civic problems: pothole, damaged road, water supply shortage, broken handpump, clogged sewer, overflowing drain, uncollected garbage, illegal waste dumping, power cut, transformer damage, broken streetlight, lack of school classrooms, clinic medicine shortage.
+Examples of INVALID / NON-CIVIC input:
+- Recipes / cooking instructions (e.g. how to bake a cake, make tea)
+- Homework / academic / programming questions (e.g. write python code)
+- Pure jokes, comedy, entertainment (e.g. knock knock, tell me a joke)
+- Surreal nonsense (e.g. blue elephants dancing on the moon)
+- Financial / cryptocurrency / commercial spam (e.g. earn 5000 dollars, click here)
+- Personal relationship advice or casual chitchat (e.g. how are you, dating advice)
+If the input is invalid, set isValidCivicProblem: false, isSpamOrIrrelevant: true, and provide a clear user-facing validationError and rewriteGuidance.
+
+A valid citizen-reported problem must be intelligently routed through:
 
 1. AUTHORITY / GROUND IMPLEMENTATION TRACK:
 - For every physical, civic, municipal, or ground-level issue (e.g. pothole/road damage, water leakage, sewer, transformer/electricity, school building repair, clinic health supply), the authority track is MANDATORY.
@@ -132,9 +162,19 @@ Citizen text: "${rawText}"
 
 Required JSON structure:
 {
+  "isValidCivicProblem": boolean,
+  "isSpamOrIrrelevant": boolean,
+  "validationError": "Clear user-facing explanation if invalid, else null",
+  "rewriteGuidance": "Clear rewrite instructions for the citizen if invalid, else null",
   "title": "Clear, citizen-friendly problem title (under 80 chars)",
   "category": "One of: Roads & Transport | Water & Sanitation | Healthcare | Education | Energy | Environment | Agriculture | Digital/Public Services | Livelihood | Accessibility | Women & Child Welfare | Rural Development | Other",
   "subcategory": "Specific descriptive subcategory",
+  "department_id": "One of: PWD | TRAFFIC_TRANSPORT | MUNICIPAL | WATER_SUPPLY | DRAINAGE_SEWERAGE | SANITATION_WASTE | ELECTRICAL_STREET_LIGHTING | HORTICULTURE_PARKS | ENVIRONMENT | ANIMAL_CONTROL | BUILDING_TOWN_PLANNING | ENCROACHMENT | POLICE | FIRE_EMERGENCY | HEALTH | PEST_VECTOR_CONTROL | COMMERCIAL_LICENSING | SIGNAGE_ROAD_SAFETY | PROPERTY_REVENUE | CITIZEN_SERVICES | TELECOM_DIGITAL | EDUCATION | HOUSING_COMMUNITY | SPORTS_RECREATION | PARKING | SMART_MOBILITY | DISASTER",
+  "zone": "Identified zone/city name (e.g. Noida, Ranchi, Dhanbad) or null",
+  "area": "Identified locality, sector, or ward (e.g. Sector 62, Doranda, Bariatu) or null",
+  "multiIssue": boolean,
+  "secondaryTasks": [{"category": "Secondary category", "subcategory": "Secondary issue", "department_id": "Department Code", "department_name": "Department Name", "priority": "Critical | High | Medium | Low", "title": "Sub-task title", "description": "Sub-task description"}],
+  "reason": "Clear 1-sentence explanation of civic classification and routing recommendation",
   "summary": "2-sentence clear citizen-friendly summary describing the problem and how it affects citizens",
   "district": "Identified district name (e.g. Ranchi) or 'Not provided' if unknown",
   "village": "Village, ward, or locality mentioned or 'Not provided'",
@@ -160,7 +200,7 @@ Required JSON structure:
   "confidence": 0.85-0.99
 }`;
 
-        const candidateModels = ['gemini-3.1-flash-lite', 'gemini-3.6-flash', 'gemini-flash-latest'];
+        const candidateModels = ['gemini-2.5-flash', 'gemini-3.1-flash-lite', 'gemini-flash-latest', 'gemini-2.0-flash'];
         let response: Response | null = null;
         for (const model of candidateModels) {
           try {
@@ -197,13 +237,51 @@ Required JSON structure:
             data.candidates?.[0]?.content?.parts?.[0]?.text;
           if (candidateText) {
             const parsed = JSON.parse(candidateText.trim());
+
+            if (parsed.isValidCivicProblem === false || parsed.isSpamOrIrrelevant === true) {
+              return {
+                title: 'Invalid or Non-Civic Input',
+                category: 'Other',
+                subcategory: 'Non-Civic / Irrelevant Submission',
+                summary: parsed.validationError || 'The submitted text does not describe an actual public infrastructure or civic issue.',
+                district: overrides?.district || 'Not provided',
+                village: overrides?.village || 'Not provided',
+                priority: 'Low',
+                severity: 'Low',
+                impactScore: 0,
+                affectedPopulation: 0,
+                rootCauses: [],
+                suggestedSolutions: [],
+                relevantDomain: 'Non-Civic Content',
+                requiredExpertise: [],
+                suggestedOrganizations: [],
+                isPhysicalCivicIssue: false,
+                assignedAuthority: '',
+                authorityDepartment: '',
+                authorityActionRequired: '',
+                authorityExpectedResolution: '',
+                isRdSolutionUseful: false,
+                suggestedTechnologySolutions: [],
+                isScientistRdEligible: false,
+                requiredResearchExpertise: [],
+                confidence: 0,
+                aiEngineUsed: 'Gemini-LLM',
+                isValid: false,
+                isComplete: false,
+                validationError: parsed.validationError || 'Please describe an actual community infrastructure or civic problem.',
+              };
+            }
+
+            const deptId = normalizeDepartmentKey(parsed.department_id || parsed.authorityDepartment || parsed.category || '');
+            const multiIssue = Boolean(parsed.multiIssue && Array.isArray(parsed.secondaryTasks) && parsed.secondaryTasks.length > 0);
+
             return {
               title: parsed.title,
               category: parsed.category,
               subcategory: parsed.subcategory,
               summary: parsed.summary,
               district: overrides?.district || parsed.district || 'Not provided',
-              village: overrides?.village || parsed.village || 'Not provided',
+              village: overrides?.village || parsed.area || parsed.village || 'Not provided',
               priority: parsed.priority || parsed.severity || 'High',
               severity: parsed.severity || parsed.priority || 'High',
               impactScore: parsed.impactScore || 75,
@@ -229,14 +307,31 @@ Required JSON structure:
               ],
               isScientistRdEligible: parsed.isScientistRdEligible !== undefined ? Boolean(parsed.isScientistRdEligible) : false,
               requiredResearchExpertise: parsed.requiredResearchExpertise || [],
-              scientistRdRecommendation: parsed.scientistRdRecommendation || undefined,
+              scientistRdRecommendation: parsed.scientistRdRecommendation,
               confidence: parsed.confidence || 0.95,
+              departmentId: deptId || 'MUNICIPAL',
+              departmentName: parsed.authorityDepartment || 'Municipal Corporation',
+              zoneId: parsed.zone || overrides?.district,
+              areaId: parsed.area || overrides?.village,
+              multiIssue,
+              secondaryTasks: multiIssue ? parsed.secondaryTasks.map((t: any) => ({
+                category: t.category || 'Civic Infrastructure',
+                subcategory: t.subcategory || 'Ground Repair',
+                departmentId: normalizeDepartmentKey(t.department_id || t.departmentId || 'MUNICIPAL'),
+                departmentName: t.department_name || t.departmentName || 'Responsible Department',
+                priority: t.priority || 'High',
+                title: t.title || 'Department Sub-Task',
+                description: t.description || '',
+              })) : undefined,
+              reason: parsed.reason || 'Semantic AI classification into civic jurisdiction.',
               aiEngineUsed: 'Gemini-LLM',
+              isValid: true,
+              isComplete: true,
             };
           }
         }
-      } catch (err) {
-        console.warn('Gemini LLM API call failed or timed out, falling back to Multilingual NLP Engine:', err);
+      } catch {
+        // Fallback to deterministic NLP if Gemini network/parsing errors occur
       }
     }
 
@@ -281,8 +376,18 @@ Required JSON structure:
       isScientistRdEligible: heuristic.isScientistRdEligible,
       requiredResearchExpertise: heuristic.requiredResearchExpertise,
       scientistRdRecommendation: heuristic.scientistRdRecommendation,
-      confidence: 0.88,
+      confidence: heuristic.confidence || 0.88,
+      departmentId: heuristic.departmentId || normalizeDepartmentKey(heuristic.category),
+      departmentName: heuristic.departmentName || heuristic.authorityDepartment || 'Municipal Corporation',
+      zoneId: heuristic.zone || overrides?.district,
+      areaId: heuristic.area || heuristic.village,
+      multiIssue: Boolean(heuristic.multiIssue),
+      secondaryTasks: heuristic.secondaryTasks,
+      reason: heuristic.reason || 'Heuristic classified civic problem',
       aiEngineUsed: 'Multilingual-NLP-Heuristic',
+      isValid: heuristic.isValid !== false,
+      isComplete: heuristic.isComplete !== false,
+      validationError: heuristic.validationReason,
     };
   }
 

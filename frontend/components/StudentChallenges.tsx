@@ -48,6 +48,7 @@ export const StudentChallenges: React.FC = () => {
   const [selectedDistrict, setSelectedDistrict] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [sortBy, setSortBy] = useState<SortOption>('supported');
+  const [onlyPromoted, setOnlyPromoted] = useState<boolean>(false);
 
   const filteredAndSortedProblems = useMemo(() => {
     let result = problems.filter((p) => {
@@ -75,6 +76,11 @@ export const StudentChallenges: React.FC = () => {
         const inCat = (p.category || '').toLowerCase().includes(q);
         const inLoc = (p.district || '').toLowerCase().includes(q) || (p.village && p.village.toLowerCase().includes(q));
         if (!inTitle && !inDesc && !inCat && !inLoc) return false;
+      }
+
+      // Feature 7: Only official government promoted challenges
+      if (onlyPromoted && !p.isPromotedChallenge && !p.clusterId) {
+        return false;
       }
 
       return true;
@@ -202,6 +208,19 @@ export const StudentChallenges: React.FC = () => {
               </button>
             );
           })}
+
+          <button
+            type="button"
+            onClick={() => setOnlyPromoted(!onlyPromoted)}
+            className={`px-3 py-1 rounded-xl text-xs font-bold whitespace-nowrap transition cursor-pointer flex items-center space-x-1.5 ${
+              onlyPromoted
+                ? 'bg-purple-600 text-white shadow-xs'
+                : 'bg-purple-50 dark:bg-purple-950/50 hover:bg-purple-100 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800'
+            }`}
+          >
+            <span>🏛️</span>
+            <span>Official Govt Challenges</span>
+          </button>
         </div>
       </div>
 
@@ -251,9 +270,16 @@ export const StudentChallenges: React.FC = () => {
               >
                 <div>
                   <div className="flex items-start justify-between gap-2 mb-2">
-                    <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[11px] font-bold border border-indigo-200 dark:border-indigo-800">
-                      {prob.category}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="px-2.5 py-0.5 rounded-lg bg-indigo-50 dark:bg-indigo-950/60 text-indigo-800 dark:text-indigo-300 text-[11px] font-bold border border-indigo-200 dark:border-indigo-800">
+                        {prob.category}
+                      </span>
+                      {(prob.isPromotedChallenge || prob.clusterId) && (
+                        <span className="px-2 py-0.5 rounded-lg bg-purple-100 dark:bg-purple-900/60 text-purple-800 dark:text-purple-200 text-[10px] font-black border border-purple-300 dark:border-purple-700">
+                          🏛️ Govt Challenge
+                        </span>
+                      )}
+                    </div>
                     <div className="flex items-center space-x-1 text-xs font-black bg-slate-900 text-white px-2 py-0.5 rounded-lg shadow-2xs">
                       <Flame className="w-3 h-3 text-amber-400" />
                       <span>{prob.impactScore}/100</span>
