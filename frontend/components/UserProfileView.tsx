@@ -54,6 +54,7 @@ export const UserProfileView: React.FC = () => {
     language,
     setLanguage,
     setActiveView,
+    problems,
   } = useApp();
 
   const t = useTranslation(language);
@@ -211,7 +212,33 @@ export const UserProfileView: React.FC = () => {
     if (activeProfileTab === 'my-challenges') {
       setIsLoadingChallenges(true);
       ApiClient.getMyChallenges()
-        .then((data: any) => setMyChallenges(data))
+        .then((data: any) => {
+          const apiList = Array.isArray(data) ? data : [];
+          const localOwned = (problems || []).filter(
+            (p) => p.citizenId === currentUser?.id || (p as any).citizen_id === currentUser?.id
+          );
+          const map = new Map<string, Problem>();
+          apiList.forEach((p) => map.set(p.id, p));
+          localOwned.forEach((p) => {
+            if (!map.has(p.id)) map.set(p.id, p);
+          });
+          const merged = Array.from(map.values()).sort((a, b) => {
+            const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+            const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+            return timeB - timeA;
+          });
+          setMyChallenges(merged);
+        })
+        .catch(() => {
+          const fallback = (problems || [])
+            .filter((p) => p.citizenId === currentUser?.id || (p as any).citizen_id === currentUser?.id)
+            .sort((a, b) => {
+              const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+              const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+              return timeB - timeA;
+            });
+          setMyChallenges(fallback);
+        })
         .finally(() => setIsLoadingChallenges(false));
     } else if (activeProfileTab === 'supported-challenges') {
       setIsLoadingChallenges(true);

@@ -47,7 +47,7 @@ export const StudentChallenges: React.FC = () => {
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
   const [selectedDistrict, setSelectedDistrict] = useState<string>('All');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [sortBy, setSortBy] = useState<SortOption>('supported');
+  const [sortBy, setSortBy] = useState<SortOption>('newest');
   const [onlyPromoted, setOnlyPromoted] = useState<boolean>(false);
 
   const filteredAndSortedProblems = useMemo(() => {
@@ -95,8 +95,8 @@ export const StudentChallenges: React.FC = () => {
         return (b.impactScore ?? 0) - (a.impactScore ?? 0);
       }
       if (sortBy === 'newest') {
-        const dateB = b.reportedAt ? new Date(b.reportedAt).getTime() : 0;
-        const dateA = a.reportedAt ? new Date(a.reportedAt).getTime() : 0;
+        const dateB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+        const dateA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
         return (isNaN(dateB) ? 0 : dateB) - (isNaN(dateA) ? 0 : dateA);
       }
       if (sortBy === 'skills') {

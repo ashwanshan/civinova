@@ -690,68 +690,93 @@ export const GovernmentDashboard: React.FC = () => {
 
         {/* Operational Grid of Authority Tasks */}
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {(deptComplaints.length > 0 ? deptComplaints : problems)
-            .filter((p) => {
-              // 1. Jurisdiction Scope Filter
-              if (jurisdictionScopeFilter === 'assigned_to_me') {
-                if (p.assignedEmployeeId !== currentUser?.id && (p as any).assigned_employee_id !== currentUser?.id) {
+          {(() => {
+            const pool = (jurisdictionScopeFilter === 'assigned_to_me' || jurisdictionScopeFilter === 'department_queue')
+              ? (deptComplaints.length > 0 ? deptComplaints : problems)
+              : (problems.length > 0 ? problems : deptComplaints);
+
+            const filteredList = pool
+              .filter((p) => {
+                // 1. Jurisdiction Scope Filter
+                if (jurisdictionScopeFilter === 'assigned_to_me') {
+                  if (p.assignedEmployeeId !== currentUser?.id && (p as any).assigned_employee_id !== currentUser?.id) {
+                    return false;
+                  }
+                } else if (jurisdictionScopeFilter === 'my_area') {
+                  const userAreas = currentUser?.jurisdiction || (currentUser?.areaId ? [currentUser.areaId] : []);
+                  if (userAreas.length > 0) {
+                    const pArea = (p.areaId || p.village || p.district || '').toLowerCase();
+                    const matches = userAreas.some((a) => pArea.includes(a.toLowerCase()) || a.toLowerCase().includes(pArea));
+                    if (!matches) return false;
+                  }
+                } else if (jurisdictionScopeFilter === 'department_queue') {
+                  if (p.assignmentStatus !== 'PENDING_ASSIGNMENT' && (p.status as any) !== 'Pending Assignment') {
+                    return false;
+                  }
+                } else if (jurisdictionScopeFilter === 'sla_breached') {
+                  const isOverdue = (p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified') &&
+                    Boolean(p.slaDeadline && new Date(p.slaDeadline).getTime() < Date.now());
+                  if (!isOverdue) return false;
+                } else if (jurisdictionScopeFilter === 'escalated') {
+                  if (!p.isEscalated && (!p.escalationLevel || p.escalationLevel === 0)) return false;
+                } else if (jurisdictionScopeFilter === 'resolved') {
+                  const s = (p.authorityStatus || p.status || '').toLowerCase();
+                  if (!s.includes('resolved') && !s.includes('verified') && !s.includes('closed')) return false;
+                } else if (jurisdictionScopeFilter === 'sub_tasks') {
+                  if (!p.multiIssue && (!p.tasks || p.tasks.length === 0)) {
+                    return false;
+                  }
+                }
+
+                // 2. Priority Filter
+                if (priorityFilter !== 'all' && p.priority !== priorityFilter) {
                   return false;
                 }
-              } else if (jurisdictionScopeFilter === 'my_area') {
-                const userAreas = currentUser?.jurisdiction || (currentUser?.areaId ? [currentUser.areaId] : []);
-                if (userAreas.length > 0) {
-                  const pArea = (p.areaId || p.village || p.district || '').toLowerCase();
-                  const matches = userAreas.some((a) => pArea.includes(a.toLowerCase()) || a.toLowerCase().includes(pArea));
-                  if (!matches) return false;
+
+                // 3. Status Filter
+                if (statusFilter !== 'all') {
+                  const s = (p.authorityStatus || p.status || '').toLowerCase();
+                  if (statusFilter === 'Assigned' && !s.includes('assigned') && !s.includes('submitted')) return false;
+                  if (statusFilter === 'In Progress' && !s.includes('progress') && !s.includes('acknowledged')) return false;
+                  if (statusFilter === 'Resolved' && !s.includes('resolved') && !s.includes('verified')) return false;
                 }
-              } else if (jurisdictionScopeFilter === 'department_queue') {
-                if (p.assignmentStatus !== 'PENDING_ASSIGNMENT' && (p.status as any) !== 'Pending Assignment') {
-                  return false;
+
+                // 4. Hierarchy Lens Filter
+                if (hierarchyLevelLens !== 'ALL') {
+                  const currentLvl = p.currentAuthorityLevel || 'local';
+                  if (currentLvl !== hierarchyLevelLens) return false;
                 }
-              } else if (jurisdictionScopeFilter === 'sla_breached') {
-                const isOverdue = (p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified') &&
-                  Boolean(p.slaDeadline && new Date(p.slaDeadline).getTime() < Date.now());
-                if (!isOverdue) return false;
-              } else if (jurisdictionScopeFilter === 'escalated') {
-                if (!p.isEscalated && (!p.escalationLevel || p.escalationLevel === 0)) return false;
-              } else if (jurisdictionScopeFilter === 'resolved') {
-                const s = (p.authorityStatus || p.status || '').toLowerCase();
-                if (!s.includes('resolved') && !s.includes('verified') && !s.includes('closed')) return false;
-              } else if (jurisdictionScopeFilter === 'sub_tasks') {
-                if (!p.multiIssue && (!p.tasks || p.tasks.length === 0)) {
-                  return false;
-                }
-              }
 
-              // 2. Priority Filter
-              if (priorityFilter !== 'all' && p.priority !== priorityFilter) {
-                return false;
-              }
+                if (authorityFilter === 'All') return true;
+                if (authorityFilter.includes('Roads')) return p.category === 'Roads & Transport' || (p.assignedDepartment || '').toLowerCase().includes('road') || (p.assignedDepartment || '').toLowerCase().includes('pwd') || (p.assignedDepartment || '').toLowerCase().includes('rcd');
+                if (authorityFilter.includes('Water')) return p.category === 'Water & Sanitation' || (p.assignedDepartment || '').toLowerCase().includes('water') || (p.assignedDepartment || '').toLowerCase().includes('dwsd') || (p.assignedDepartment || '').toLowerCase().includes('phed');
+                if (authorityFilter.includes('Electricity')) return p.category === 'Energy' || (p.assignedDepartment || '').toLowerCase().includes('energy') || (p.assignedDepartment || '').toLowerCase().includes('electric') || (p.assignedDepartment || '').toLowerCase().includes('jbvnl');
+                if (authorityFilter.includes('Education')) return (p.category || '').includes('School') || (p.category || '').includes('Education') || (p.assignedDepartment || '').toLowerCase().includes('education') || (p.assignedDepartment || '').toLowerCase().includes('jepc');
+                if (authorityFilter.includes('Healthcare')) return p.category === 'Healthcare' || (p.assignedDepartment || '').toLowerCase().includes('health') || (p.assignedDepartment || '').toLowerCase().includes('nhm');
+                return true;
+              })
+              .sort((a, b) => {
+                const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+                const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+                return timeB - timeA;
+              })
+              .slice(0, 30);
 
-              // 3. Status Filter
-              if (statusFilter !== 'all') {
-                const s = (p.authorityStatus || p.status || '').toLowerCase();
-                if (statusFilter === 'Assigned' && !s.includes('assigned') && !s.includes('submitted')) return false;
-                if (statusFilter === 'In Progress' && !s.includes('progress') && !s.includes('acknowledged')) return false;
-                if (statusFilter === 'Resolved' && !s.includes('resolved') && !s.includes('verified')) return false;
-              }
+            if (filteredList.length === 0) {
+              return (
+                <div className="col-span-full bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
+                  <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto text-base">
+                    📋
+                  </div>
+                  <h4 className="text-sm font-bold text-slate-800">No Complaints Match This Filter</h4>
+                  <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    Try switching the department filter to "All" or resetting jurisdiction filters to see statewide civic reports.
+                  </p>
+                </div>
+              );
+            }
 
-              // 4. Hierarchy Lens Filter
-              if (hierarchyLevelLens !== 'ALL') {
-                const currentLvl = p.currentAuthorityLevel || 'local';
-                if (currentLvl !== hierarchyLevelLens) return false;
-              }
-
-              if (authorityFilter === 'All') return true;
-              if (authorityFilter.includes('Roads')) return p.category === 'Roads & Transport';
-              if (authorityFilter.includes('Water')) return p.category === 'Water & Sanitation';
-              if (authorityFilter.includes('Electricity')) return p.category === 'Energy';
-              if (authorityFilter.includes('Education')) return (p.category || '').includes('School') || (p.category || '').includes('Education');
-              if (authorityFilter.includes('Healthcare')) return p.category === 'Healthcare';
-              return true;
-            })
-            .slice(0, 15)
-            .map((p) => {
+            return filteredList.map((p) => {
               const isOverdue = (p.authorityStatus !== 'Resolved' && p.authorityStatus !== 'Verified') &&
                 p.slaDeadline && new Date(p.slaDeadline).getTime() < Date.now();
               const level = p.currentAuthorityLevel || 'local';
@@ -924,7 +949,8 @@ export const GovernmentDashboard: React.FC = () => {
                   </div>
                 </div>
               );
-            })}
+            });
+          })()}
         </div>
       </div>
 

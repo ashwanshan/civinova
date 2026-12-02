@@ -161,15 +161,21 @@ export const IndustryPortal: React.FC = () => {
 
   // Filtered Challenges
   const filteredChallenges = useMemo(() => {
-    return problems.filter((p) => {
-      const matchSearch =
-        !challengeSearch.trim() ||
-        p.title.toLowerCase().includes(challengeSearch.toLowerCase()) ||
-        p.description.toLowerCase().includes(challengeSearch.toLowerCase());
-      const matchSector = challengeSector === 'All' || p.category === challengeSector;
-      const matchDistrict = challengeDistrict === 'All' || p.district === challengeDistrict;
-      return matchSearch && matchSector && matchDistrict;
-    });
+    return problems
+      .filter((p) => {
+        const matchSearch =
+          !challengeSearch.trim() ||
+          p.title.toLowerCase().includes(challengeSearch.toLowerCase()) ||
+          p.description.toLowerCase().includes(challengeSearch.toLowerCase());
+        const matchSector = challengeSector === 'All' || p.category === challengeSector;
+        const matchDistrict = challengeDistrict === 'All' || p.district === challengeDistrict;
+        return matchSearch && matchSector && matchDistrict;
+      })
+      .sort((a, b) => {
+        const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+        const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+        return timeB - timeA;
+      });
   }, [problems, challengeSearch, challengeSector, challengeDistrict]);
 
   // Filtered Innovations

@@ -124,20 +124,34 @@ export const UniversityDashboard: React.FC = () => {
   const [nextStage, setNextStage] = useState<LifecycleStage>('Prototype');
   const [milestoneNotes, setMilestoneNotes] = useState<string>('');
 
-  const openChallenges = problems.filter(
-    (p) =>
-      !p.assignedUniversity &&
-      p.authorityStatus !== 'Resolved' &&
-      !p.title?.toLowerCase().includes('incomplete problem report') &&
-      !p.description?.toLowerCase().includes('incomplete problem report')
-  );
+  const isOpenForUniversity = (p: Problem) => {
+    if (p.authorityStatus === 'Resolved') return false;
+    if (p.title?.toLowerCase().includes('incomplete problem report')) return false;
+    if (p.description?.toLowerCase().includes('incomplete problem report')) return false;
+    const uni = (p.assignedUniversity || '').trim().toLowerCase();
+    return !uni || uni === 'none' || uni.includes('open for voluntary') || uni === 'unassigned';
+  };
 
-  const assignedProblems = problems.filter(
-    (p) =>
-      Boolean(p.assignedUniversity) &&
-      !p.title?.toLowerCase().includes('incomplete problem report') &&
-      !p.description?.toLowerCase().includes('incomplete problem report')
-  );
+  const openChallenges = problems
+    .filter(isOpenForUniversity)
+    .sort((a, b) => {
+      const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+      const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+      return timeB - timeA;
+    });
+
+  const assignedProblems = problems
+    .filter(
+      (p) =>
+        !isOpenForUniversity(p) &&
+        !p.title?.toLowerCase().includes('incomplete problem report') &&
+        !p.description?.toLowerCase().includes('incomplete problem report')
+    )
+    .sort((a, b) => {
+      const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+      const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+      return timeB - timeA;
+    });
 
   const activeProjects = problems.filter(
     (p) =>

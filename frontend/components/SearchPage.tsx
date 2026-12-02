@@ -18,7 +18,7 @@ export const SearchPage: React.FC = () => {
   const [filterPriority, setFilterPriority] = useState<string>('All');
   const [filterStatus, setFilterStatus] = useState<string>('All');
   const [minImpactScore, setMinImpactScore] = useState<number>(0);
-  const [sortBy, setSortBy] = useState<'supporters' | 'impact' | 'recent'>('supporters');
+  const [sortBy, setSortBy] = useState<'supporters' | 'impact' | 'recent'>('recent');
 
   const categories = [
     'All',
@@ -59,7 +59,7 @@ export const SearchPage: React.FC = () => {
     setFilterPriority('All');
     setFilterStatus('All');
     setMinImpactScore(0);
-    setSortBy('supporters');
+    setSortBy('recent');
   };
 
   // Filter problems
@@ -127,8 +127,8 @@ export const SearchPage: React.FC = () => {
   filtered.sort((a, b) => {
     if (sortBy === 'supporters') return (b.supporters ?? 0) - (a.supporters ?? 0);
     if (sortBy === 'impact') return (b.impactScore ?? 0) - (a.impactScore ?? 0);
-    const dateB = b.reportedAt ? new Date(b.reportedAt).getTime() : 0;
-    const dateA = a.reportedAt ? new Date(a.reportedAt).getTime() : 0;
+    const dateB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+    const dateA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
     return (isNaN(dateB) ? 0 : dateB) - (isNaN(dateA) ? 0 : dateA);
   });
 

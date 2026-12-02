@@ -1444,10 +1444,11 @@ function getParamId(param: string | string[] | undefined): string {
 }
 
 // Helper to sanitize challenges for public consumption (Hide private IDs, phone numbers, emails)
-function sanitizeChallenge(challenge: any, isAdmin = false): any {
+function sanitizeChallenge(challenge: any, isAdmin = false, currentUserId?: string): any {
   if (!challenge) return null;
   const safe = { ...challenge };
-  if (!isAdmin) {
+  const isOwner = Boolean(currentUserId && (safe.citizenId === currentUserId || safe.citizen_id === currentUserId));
+  if (!isAdmin && !isOwner) {
     delete safe.citizenId;
     delete safe.citizen_id;
     delete safe.postedBy;
@@ -1502,8 +1503,9 @@ app.get('/api/challenges', optionalAuth, async (req: AuthenticatedRequest, res: 
       challenges = await Database.getChallenges();
     }
 
-    const isAdmin = req.user?.role === 'government';
-    res.json(challenges.map((c: any) => sanitizeChallenge(c, isAdmin)));
+    const isAdmin = req.user?.role === 'government' || req.user?.role === 'admin' || req.user?.role === 'super_admin';
+    const currentUserId = req.user?.id;
+    res.json(challenges.map((c: any) => sanitizeChallenge(c, isAdmin, currentUserId)));
   } catch (err: any) {
     handleDbError(err, res, 'Failed to fetch challenges');
   }
@@ -1644,6 +1646,7 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
     const districtPrefix = targetDistrict.replace(/[^a-zA-Z]/g, '').slice(0, 3).toUpperCase() || 'CIV';
     challengeData.id = challengeData.id || `CN-${districtPrefix}-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
     challengeData.reportedAt = challengeData.reportedAt || new Date().toISOString().split('T')[0];
+    challengeData.createdTimestamp = challengeData.createdTimestamp || new Date().toISOString();
     challengeData.priority = challengeData.priority || 'High';
     challengeData.supporters = challengeData.supporters || 1;
     challengeData.impactScore = challengeData.impactScore || 50;
@@ -1780,6 +1783,7 @@ app.post('/api/challenges', requireAuth, async (req: AuthenticatedRequest, res: 
     (created as any).multiIssue = challengeData.multiIssue;
     (created as any).slaDueAt = challengeData.slaDueAt;
     (created as any).slaStatus = challengeData.slaStatus;
+    (created as any).createdTimestamp = challengeData.createdTimestamp;
     (created as any).isRecurring = challengeData.isRecurring;
     (created as any).recurringCount = challengeData.recurringCount;
     (created as any).collaborationCandidate = challengeData.collaborationCandidate;

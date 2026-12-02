@@ -74,9 +74,9 @@ export const HomeFeed: React.FC = () => {
   filtered.sort((a, b) => {
     if (activeSort === 'supporters') return (b.supporters ?? 0) - (a.supporters ?? 0);
     if (activeSort === 'impact') return (b.impactScore ?? 0) - (a.impactScore ?? 0);
-    const dateB = b.reportedAt ? new Date(b.reportedAt).getTime() : 0;
-    const dateA = a.reportedAt ? new Date(a.reportedAt).getTime() : 0;
-    return dateB - dateA;
+    const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+    const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+    return timeB - timeA;
   });
 
   // Small recent set (top 6)

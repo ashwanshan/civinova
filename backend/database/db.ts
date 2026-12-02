@@ -1517,24 +1517,38 @@ export class Database {
     if (activeMode === DbMode.POSTGRES && pgPool) {
       try {
         const res = await pgPool.query(
-          'SELECT citizen_id, reported_by, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
+          'SELECT citizen_id, reported_by, created_timestamp, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
         );
-        return res.rows.map((row) => ({
-          ...(row.raw_record as Problem),
-          citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
-          reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
-        }));
+        return res.rows.map((row) => {
+          const raw = (row.raw_record as Problem) || {};
+          const createdTs = row.created_timestamp
+            ? (row.created_timestamp instanceof Date ? row.created_timestamp.toISOString() : String(row.created_timestamp))
+            : raw.createdTimestamp;
+          return {
+            ...raw,
+            citizenId: row.citizen_id || raw.citizenId,
+            reportedBy: row.reported_by || raw.reportedBy,
+            createdTimestamp: createdTs,
+          };
+        });
       } catch (err: any) {
         if (err.message && (err.message.includes('Connection terminated') || err.message.includes('closed') || err.message.includes('ECONNRESET'))) {
           console.warn('⚠️ [CIVINOVA Database] Pooler connection reset detected, retrying query with fresh client...');
           const retryRes = await pgPool.query(
-            'SELECT citizen_id, reported_by, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
+            'SELECT citizen_id, reported_by, created_timestamp, raw_record FROM challenges WHERE withdrawn = false ORDER BY created_timestamp DESC'
           );
-          return retryRes.rows.map((row) => ({
-            ...(row.raw_record as Problem),
-            citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId,
-            reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy,
-          }));
+          return retryRes.rows.map((row) => {
+            const raw = (row.raw_record as Problem) || {};
+            const createdTs = row.created_timestamp
+              ? (row.created_timestamp instanceof Date ? row.created_timestamp.toISOString() : String(row.created_timestamp))
+              : raw.createdTimestamp;
+            return {
+              ...raw,
+              citizenId: row.citizen_id || raw.citizenId,
+              reportedBy: row.reported_by || raw.reportedBy,
+              createdTimestamp: createdTs,
+            };
+          });
         }
         throw err;
       }
@@ -1543,16 +1557,21 @@ export class Database {
     if (activeMode === DbMode.SUPABASE && supabase) {
       const { data, error } = await supabase
         .from('challenges')
-        .select('citizen_id, reported_by, raw_record')
+        .select('citizen_id, reported_by, created_timestamp, raw_record')
         .eq('withdrawn', false)
         .order('created_timestamp', { ascending: false });
 
       if (error) throw error;
-      return (data || []).map((d: any) => ({
-        ...(d.raw_record as Problem),
-        citizenId: d.citizen_id || (d.raw_record as Problem)?.citizenId,
-        reportedBy: d.reported_by || (d.raw_record as Problem)?.reportedBy,
-      }));
+      return (data || []).map((d: any) => {
+        const raw = (d.raw_record as Problem) || {};
+        const createdTs = d.created_timestamp ? String(d.created_timestamp) : raw.createdTimestamp;
+        return {
+          ...raw,
+          citizenId: d.citizen_id || raw.citizenId,
+          reportedBy: d.reported_by || raw.reportedBy,
+          createdTimestamp: createdTs,
+        };
+      });
     }
 
     return [];
@@ -1607,6 +1626,7 @@ export class Database {
 
     const recordToSave: Problem = {
       ...challenge,
+      createdTimestamp: challenge.createdTimestamp || new Date().toISOString(),
       status: challenge.status || 'Submitted',
       priority: challenge.priority || 'High',
       supporters: challenge.supporters || 1,
@@ -1647,12 +1667,18 @@ export class Database {
           current_authority_level, current_authority, assigned_department, assigned_district,
           assigned_subdivision, assigned_block, assigned_at, sla_deadline, sla_hours,
           escalation_level, escalation_history, is_escalated,
-          evidence_photos, withdrawn, raw_record
+          evidence_photos, withdrawn, raw_record,
+          department_id, assigned_employee_id, assigned_employee_name, assignment_status,
+          zone_id, area_id, is_recurring, recurring_count, collaboration_candidate, collaboration_reason,
+          multi_issue, sla_due_at, sla_status, created_timestamp
         ) VALUES (
           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20,
           $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31, $32, $33, $34, $35,
           $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47,
-          $48, false, $49
+          $48, false, $49,
+          $50, $51, $52, $53,
+          $54, $55, $56, $57, $58, $59,
+          $60, $61, $62, $63
         )`,
         [
           recordToSave.id,
@@ -1705,6 +1731,21 @@ export class Database {
           recordToSave.isEscalated ?? false,
           JSON.stringify(recordToSave.evidencePhotos || recordToSave.photos || []),
           JSON.stringify(recordToSave),
+          // Additional relational columns
+          recordToSave.departmentId || null,
+          recordToSave.assignedEmployeeId || null,
+          recordToSave.assignedEmployeeName || null,
+          recordToSave.assignmentStatus || 'PENDING_ASSIGNMENT',
+          recordToSave.zoneId || null,
+          recordToSave.areaId || null,
+          recordToSave.isRecurring ?? false,
+          recordToSave.recurringCount || 0,
+          recordToSave.collaborationCandidate ?? false,
+          recordToSave.collaborationReason || null,
+          recordToSave.multiIssue ?? false,
+          recordToSave.slaDueAt ? new Date(recordToSave.slaDueAt) : null,
+          recordToSave.slaStatus || 'ON_TIME',
+          recordToSave.createdTimestamp ? new Date(recordToSave.createdTimestamp) : new Date(),
         ]
       );
       return recordToSave;
@@ -2730,37 +2771,26 @@ export class Database {
 
     if (activeMode === DbMode.POSTGRES && pgPool) {
       const user = await this.findUserById(userId);
-      const isCitizen = userId.startsWith('usr_citizen') || user?.role === 'citizen';
 
-      const res = isCitizen
-        ? await pgPool.query(
-            `SELECT raw_record, citizen_id, reported_by FROM challenges
-             WHERE (
-               citizen_id = $1
-               OR citizen_id = 'usr_citizen_sunita'
-               OR citizen_id = 'usr_citizen_sunita_gmail'
-               OR citizen_id LIKE 'user-1788%'
-               OR LOWER(reported_by) LIKE '%sunita%'
-               OR LOWER(reported_by) = 'citizen'
-             ) AND withdrawn = false
-             ORDER BY created_timestamp DESC`,
-            [userId]
-          )
-        : await pgPool.query(
-            `SELECT raw_record, citizen_id, reported_by FROM challenges
-             WHERE (
-               citizen_id = $1
-               OR LOWER(reported_by) = LOWER($2)
-             ) AND withdrawn = false
-             ORDER BY created_timestamp DESC`,
-            [userId, user?.name || '']
-          );
+      const res = await pgPool.query(
+        `SELECT raw_record, citizen_id, reported_by, created_timestamp FROM challenges
+         WHERE citizen_id = $1 AND withdrawn = false
+         ORDER BY created_timestamp DESC`,
+        [userId]
+      );
 
-      return res.rows.map((row) => ({
-        ...(row.raw_record as Problem),
-        citizenId: row.citizen_id || (row.raw_record as Problem)?.citizenId || userId,
-        reportedBy: row.reported_by || (row.raw_record as Problem)?.reportedBy || user?.name || 'Citizen',
-      }));
+      return res.rows.map((row) => {
+        const raw = (row.raw_record as Problem) || {};
+        const createdTs = row.created_timestamp
+          ? (row.created_timestamp instanceof Date ? row.created_timestamp.toISOString() : String(row.created_timestamp))
+          : raw.createdTimestamp;
+        return {
+          ...raw,
+          citizenId: row.citizen_id || raw.citizenId || userId,
+          reportedBy: row.reported_by || raw.reportedBy || user?.name || 'Citizen',
+          createdTimestamp: createdTs,
+        };
+      });
     }
 
     if (activeMode === DbMode.SUPABASE && supabase) {
@@ -7166,15 +7196,18 @@ export class Database {
     officerProfile?: AuthUser
   ): Promise<Problem[]> {
     const all = await this.getChallenges();
-    const targetDeptKey = normalizeDepartmentKey(departmentNameOrId || '');
+    const isAllDept = !departmentNameOrId || departmentNameOrId.toUpperCase() === 'ALL';
+    const targetDeptKey = isAllDept ? '' : normalizeDepartmentKey(departmentNameOrId || '');
 
     return all.filter((c) => {
       if (c.withdrawn) return false;
 
-      // 1. Department match
-      const assignedDept = c.departmentId || c.assignedDepartment || c.authorityDepartment || c.category || '';
-      const cDeptKey = normalizeDepartmentKey(assignedDept);
-      if (cDeptKey !== targetDeptKey) return false;
+      // 1. Department match (unless 'ALL')
+      if (!isAllDept) {
+        const assignedDept = c.departmentId || c.assignedDepartment || c.authorityDepartment || c.category || '';
+        const cDeptKey = normalizeDepartmentKey(assignedDept);
+        if (cDeptKey !== targetDeptKey) return false;
+      }
 
       // 2. Strict Jurisdiction Filtering (if officer profile is provided and not admin)
       if (officerProfile && officerProfile.role === 'government_employee') {
@@ -7380,6 +7413,11 @@ export class Database {
     search?: string;
   }): Promise<Problem[]> {
     let list = (await this.getChallenges()).filter((c) => !c.withdrawn);
+    list.sort((a, b) => {
+      const timeB = b.createdTimestamp ? new Date(b.createdTimestamp).getTime() : (b.reportedAt ? new Date(b.reportedAt).getTime() : 0);
+      const timeA = a.createdTimestamp ? new Date(a.createdTimestamp).getTime() : (a.reportedAt ? new Date(a.reportedAt).getTime() : 0);
+      return timeB - timeA;
+    });
     if (filters?.department && filters.department !== 'all') {
       const d = filters.department.toLowerCase();
       list = list.filter((c) => (c.assignedDepartment || c.authorityDepartment || '').toLowerCase().includes(d));
